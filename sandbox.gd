@@ -1381,7 +1381,8 @@ func _build_menu_ui() -> void:
 	vbox.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = "Golden Age of Piracy · Caribbean Island Sandbox"
+	var version_str := str(ProjectSettings.get_setting("application/config/version", "dev"))
+	subtitle.text = "Golden Age of Piracy · Caribbean Island Sandbox · %s" % version_str
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	subtitle.add_theme_font_size_override("font_size", 12)
 	subtitle.add_theme_color_override("font_color", UI_TEAL_SUB)
