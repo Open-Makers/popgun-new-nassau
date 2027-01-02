@@ -2492,19 +2492,28 @@ func _push_movement_input() -> void:
 	_client.set_fire_input(Input.is_physical_key_pressed(KEY_SPACE))
 
 
-## Rendered terrain height under `p` (world), falling back to `fallback_y` when the chunk is not meshed.
-func _crab_ground_y(p: Vector3, fallback_y: float) -> float:
+## Rendered ground height for a crab at world XZ `p`, keeping `server_y` when standing on
+## a prop/boulder/plank above the terrain sheet or inside a cave under an overhang.
+func _crab_ground_y(p: Vector3, server_y: float) -> float:
 	var coord := Vector2i(floori(p.x / float(VoxelMesher.CHUNK_SIZE)), floori(p.z / float(VoxelMesher.CHUNK_SIZE)))
 	var entry: Dictionary = _chunk_nodes.get(coord, {})
 	if entry.is_empty():
-		return fallback_y
-	var y := VoxelMesher.terrain_y_at(
-		entry["corner_h"],
-		entry["column_center_y"],
-		p.x - float(coord.x * VoxelMesher.CHUNK_SIZE),
-		p.z - float(coord.y * VoxelMesher.CHUNK_SIZE),
-	)
-	return fallback_y if is_nan(y) else y
+		return server_y
+	var lx_f := p.x - float(coord.x * VoxelMesher.CHUNK_SIZE)
+	var lz_f := p.z - float(coord.y * VoxelMesher.CHUNK_SIZE)
+	var col_flags: PackedByteArray = entry.get("col_flags", PackedByteArray())
+	var center_arr: PackedFloat32Array = entry["column_center_y"]
+	var y := VoxelMesher.terrain_y_at(entry["corner_h"], center_arr, lx_f, lz_f, col_flags)
+	if is_nan(y):
+		return server_y
+	var lx := clampi(int(floor(lx_f)), 0, VoxelMesher.CHUNK_SIZE - 1)
+	var lz := clampi(int(floor(lz_f)), 0, VoxelMesher.CHUNK_SIZE - 1)
+	var col_idx := lz * VoxelMesher.CHUNK_SIZE + lx
+	if col_flags.size() == VoxelMesher.CHUNK_SIZE * VoxelMesher.CHUNK_SIZE and (col_flags[col_idx] & VoxelMesher.COL_FLAG_HAS_ABOVE) != 0 and server_y > center_arr[col_idx] + 0.55:
+		return server_y
+	if server_y < y - 1.5:
+		return server_y
+	return y
 
 
 func _sync_entities(delta: float) -> void:
@@ -2548,10 +2557,11 @@ func _sync_entities(delta: float) -> void:
 
 		seen_ids[eid] = true
 		var show_actor := alive or is_carcass
-		var render_pos := pos + Vector3(0.0, NassauActors.carcass_y_offset(kind) if is_carcass else 0.0, 0.0)
+		var carcass_lift := NassauActors.carcass_y_offset(kind) if is_carcass else 0.0
+		var render_pos := pos + Vector3(0.0, carcass_lift, 0.0)
 		var is_crab := kind == NassauActors.ENTITY_CRAB
 		if is_crab:
-			render_pos.y = _crab_ground_y(pos, render_pos.y)
+			render_pos.y = _crab_ground_y(pos, pos.y) + carcass_lift
 		if show_actor:
 			_entity_cache.append({
 				"id": eid,
@@ -2607,9 +2617,8 @@ func _sync_entities(delta: float) -> void:
 			else:
 				avatar.position = avatar.position.lerp(render_pos, clampf(delta * 14.0, 0.0, 1.0))
 			if is_crab:
-				# Re-ground at the displayed (interpolated) XZ so the crab never sinks under the beach.
-				var carcass_lift := NassauActors.carcass_y_offset(kind) if is_carcass else 0.0
-				avatar.position.y = _crab_ground_y(avatar.position, avatar.position.y - carcass_lift) + carcass_lift
+				# Re-ground at the displayed (interpolated) XZ so the crab never sinks under the beach or boxes.
+				avatar.position.y = _crab_ground_y(avatar.position, pos.y) + carcass_lift
 				if show_actor and not _entity_cache.is_empty():
 					_entity_cache[_entity_cache.size() - 1]["pos"] = avatar.position - Vector3(0.0, carcass_lift, 0.0)
 
@@ -2847,6 +2856,7 @@ func _rebuild_chunk_mesh(coord: Vector2i) -> void:
 		"lid_keys": lid_keys,
 		"corner_h": built.get("corner_h", PackedFloat32Array()),
 		"column_center_y": built.get("column_center_y", PackedFloat32Array()),
+		"col_flags": built.get("col_flags", PackedByteArray()),
 	}
 	_ocean_bounds_dirty = true
 

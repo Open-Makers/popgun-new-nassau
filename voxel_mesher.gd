@@ -849,13 +849,26 @@ static func chest_hinge_position(block: Vector3i) -> Vector3:
 	return Vector3(float(block.x) + 0.5, float(block.y) + 0.42, float(block.z) + 0.82)
 
 
-## Terrain height of the rendered 4-triangle fans at chunk-local (x, z); NAN when the column has no terrain.
-static func terrain_y_at(corner_h: PackedFloat32Array, column_center_y: PackedFloat32Array, x: float, z: float) -> float:
+const COL_FLAG_HARD := 1
+const COL_FLAG_HAS_ABOVE := 2
+
+
+## Terrain height of the rendered surface at chunk-local (x, z); NAN when the column has no terrain.
+static func terrain_y_at(
+	corner_h: PackedFloat32Array,
+	column_center_y: PackedFloat32Array,
+	x: float,
+	z: float,
+	col_flags: PackedByteArray = PackedByteArray(),
+) -> float:
 	var lx := clampi(int(floor(x)), 0, CHUNK_SIZE - 1)
 	var lz := clampi(int(floor(z)), 0, CHUNK_SIZE - 1)
-	var center_y := column_center_y[lz * CHUNK_SIZE + lx]
+	var col_idx := lz * CHUNK_SIZE + lx
+	var center_y := column_center_y[col_idx]
 	if center_y < 0.0 or corner_h.size() < 17 * 17:
 		return NAN
+	if col_flags.size() == CHUNK_SIZE * CHUNK_SIZE and (col_flags[col_idx] & COL_FLAG_HARD) != 0:
+		return center_y
 	var u := clampf(x - float(lx), 0.0, 1.0) - 0.5
 	var v := clampf(z - float(lz), 0.0, 1.0) - 0.5
 	var ya: float
@@ -879,6 +892,42 @@ static func terrain_y_at(corner_h: PackedFloat32Array, column_center_y: PackedFl
 	var s := (u * pb.y - pb.x * v) / det
 	var t := (pa.x * v - u * pa.y) / det
 	return center_y + s * (ya - center_y) + t * (yb - center_y)
+
+
+static func _emit_seam_skirt(
+	st: SurfaceTool,
+	ax: float, az: float, ca: float,
+	bx: float, bz: float, cb: float,
+	top_y: float,
+	n_gy: int, gy: int,
+	into_smooth: Vector3,
+	col_neighbor: Color,
+	col_self: Color,
+) -> void:
+	if n_gy >= gy and minf(ca, cb) < top_y - 0.001:
+		var ya := minf(ca, top_y)
+		var yb := minf(cb, top_y)
+		_emit_quad_colored(
+			st,
+			Vector3(ax, ya, az),
+			Vector3(ax, top_y, az),
+			Vector3(bx, top_y, bz),
+			Vector3(bx, yb, bz),
+			into_smooth,
+			col_neighbor,
+		)
+	if n_gy <= gy and maxf(ca, cb) > top_y + 0.001:
+		var ya := maxf(ca, top_y)
+		var yb := maxf(cb, top_y)
+		_emit_quad_colored(
+			st,
+			Vector3(ax, top_y, az),
+			Vector3(ax, ya, az),
+			Vector3(bx, yb, bz),
+			Vector3(bx, top_y, bz),
+			-into_smooth,
+			col_self,
+		)
 
 
 static func _emit_cannon(buckets: Dictionary, fx: float, fy: float, fz: float) -> void:
@@ -996,10 +1045,10 @@ static func build_chunk(
 			ground_y[ci] = gy
 			ground_id[ci] = gid
 
-	# Detect subsurface cavities (caves, dug tunnels) in -1..=16 so cave mouths & tunnel roofs
-	# switch cleanly to flat tops + crisp 3D rock walls without slanted 2.5D curtains.
-	for iz in range(-1, CHUNK_SIZE + 1):
-		for ix in range(-1, CHUNK_SIZE + 1):
+	# Detect subsurface cavities (caves, dug tunnels) across -2..=17 so is_hard_col at -1..=16
+	# agrees across chunk borders and cave mouths switch cleanly to flat tops + crisp 3D walls.
+	for iz in range(EXT_MIN, EXT_MAX + 1):
+		for ix in range(EXT_MIN, EXT_MAX + 1):
 			var ci := _ext_idx(ix, iz)
 			var gy := ground_y[ci]
 			if gy <= 1:
@@ -1084,10 +1133,12 @@ static func build_chunk(
 	var buckets: Dictionary = {}
 	var st_terrain := _bucket(buckets, "island_terrain")
 
-	# Smoothed terrain centre per column, so detached boulders sit on the rendered ground, not the voxel top.
+	# Smoothed terrain centre and flags per column, so props & crabs match the rendered surface.
 	var column_center_y := PackedFloat32Array()
 	column_center_y.resize(CHUNK_SIZE * CHUNK_SIZE)
 	column_center_y.fill(-1.0)
+	var col_flags := PackedByteArray()
+	col_flags.resize(CHUNK_SIZE * CHUNK_SIZE)
 
 	# Emit top surface: smooth 4-triangle fan for natural slopes, flat cap for hard/cavity columns.
 	for lz in range(CHUNK_SIZE):
@@ -1102,11 +1153,20 @@ static func build_chunk(
 			var fx := float(lx)
 			var fz := float(lz)
 			var cc := _biome_color(gid, gy, wx, wz)
+			var col_idx := lz * CHUNK_SIZE + lx
+			var flags := COL_FLAG_HARD if is_hard_col[ci] != 0 else 0
+			var top_scan := mini(scan_top, CHUNK_HEIGHT - 1)
+			for py in range(top_scan, gy, -1):
+				var pb := blocks[_idx(lx, py, lz)]
+				if is_solid(pb) and pb != BLOCK_LEAVES:
+					flags |= COL_FLAG_HAS_ABOVE
+					break
+			col_flags[col_idx] = flags
 			var center_y: float
 
 			if is_hard_col[ci] != 0:
 				center_y = float(gy + 1)
-				column_center_y[lz * CHUNK_SIZE + lx] = center_y
+				column_center_y[col_idx] = center_y
 				_emit_quad_colored(
 					st_terrain,
 					Vector3(fx, center_y, fz),
@@ -1133,7 +1193,7 @@ static func build_chunk(
 				if ab == BLOCK_PLANKS or ab == BLOCK_WORKBENCH or ab == BLOCK_CHEST or ab == BLOCK_CANNON:
 					center_y = minf(center_y, float(gy + 1) + 0.02)
 
-				column_center_y[lz * CHUNK_SIZE + lx] = center_y
+				column_center_y[col_idx] = center_y
 				var pc := Vector3(fx + 0.5, center_y, fz + 0.5)
 				var nc := ((corner_norm[i00] + corner_norm[i10] + corner_norm[i11] + corner_norm[i01]) * 0.25).normalized()
 
@@ -1142,6 +1202,22 @@ static func build_chunk(
 				_emit_tri_colored(st_terrain, pc, p11, p01, cc, corner_col[i11], corner_col[i01], nc, corner_norm[i11], corner_norm[i01])
 				_emit_tri_colored(st_terrain, pc, p01, p00, cc, corner_col[i01], corner_col[i00], nc, corner_norm[i01], corner_norm[i00])
 
+				# Close sub-voxel vertical seams where a smooth column meets an adjacent hard column.
+				var top_y := float(gy + 1)
+				var self_wall_col := _subsurface_color(gid, gy, gy, wx, wz)
+				var nci_xn := _ext_idx(lx - 1, lz)
+				if is_hard_col[nci_xn] != 0:
+					_emit_seam_skirt(st_terrain, fx, fz, p00.y, fx, fz + 1.0, p01.y, top_y, ground_y[nci_xn], gy, Vector3.RIGHT, _subsurface_color(ground_id[nci_xn], ground_y[nci_xn], ground_y[nci_xn], wx - 1, wz), self_wall_col)
+				var nci_xp := _ext_idx(lx + 1, lz)
+				if is_hard_col[nci_xp] != 0:
+					_emit_seam_skirt(st_terrain, fx + 1.0, fz, p10.y, fx + 1.0, fz + 1.0, p11.y, top_y, ground_y[nci_xp], gy, Vector3.LEFT, _subsurface_color(ground_id[nci_xp], ground_y[nci_xp], ground_y[nci_xp], wx + 1, wz), self_wall_col)
+				var nci_zn := _ext_idx(lx, lz - 1)
+				if is_hard_col[nci_zn] != 0:
+					_emit_seam_skirt(st_terrain, fx, fz, p00.y, fx + 1.0, fz, p10.y, top_y, ground_y[nci_zn], gy, Vector3.BACK, _subsurface_color(ground_id[nci_zn], ground_y[nci_zn], ground_y[nci_zn], wx, wz - 1), self_wall_col)
+				var nci_zp := _ext_idx(lx, lz + 1)
+				if is_hard_col[nci_zp] != 0:
+					_emit_seam_skirt(st_terrain, fx, fz + 1.0, p01.y, fx + 1.0, fz + 1.0, p11.y, top_y, ground_y[nci_zp], gy, Vector3.FORWARD, _subsurface_color(ground_id[nci_zp], ground_y[nci_zp], ground_y[nci_zp], wx, wz + 1), self_wall_col)
+
 			# Add organic 3D reef polyps on coral tops & mineral rock crags on ore veins.
 			if gid == BLOCK_CORAL and (_hash2(wx, wz) % 2 == 0):
 				_emit_coral_polyp(buckets, fx, center_y, fz, wx, wz)
@@ -1149,7 +1225,7 @@ static func build_chunk(
 				_emit_ellipsoid(_bucket(buckets, "gold"), Vector3(fx + 0.5, center_y + 0.08, fz + 0.5), Vector3(0.42, 0.26, 0.38), 0.22, wx, wz, 4, 6)
 
 	# Sparse 3D subsurface face pass: emits cave ceilings (-Y), cave floors (+Y), cave walls,
-	# dug tunnel walls, and sheer shaft/cliff faces on hard columns.
+	# dug tunnel walls, and sheer shaft/cliff faces on hard columns and smooth/hard boundaries.
 	for lz in range(CHUNK_SIZE):
 		var fz := float(lz)
 		for lx in range(CHUNK_SIZE):
@@ -1158,15 +1234,23 @@ static func build_chunk(
 			var gy := ground_y[ci]
 			var col_hard := is_hard_col[ci] != 0
 			var col_has_cav := has_cavity[ci] != 0
+			var ci_xn := _ext_idx(lx - 1, lz)
+			var ci_xp := _ext_idx(lx + 1, lz)
+			var ci_zn := _ext_idx(lx, lz - 1)
+			var ci_zp := _ext_idx(lx, lz + 1)
+			var wall_xn := col_hard or is_hard_col[ci_xn] != 0
+			var wall_xp := col_hard or is_hard_col[ci_xp] != 0
+			var wall_zn := col_hard or is_hard_col[ci_zn] != 0
+			var wall_zp := col_hard or is_hard_col[ci_zp] != 0
 			var n_max_gy := gy
-			if col_hard:
-				n_max_gy = maxi(
-					n_max_gy,
-					maxi(
-						maxi(ground_y[_ext_idx(lx - 1, lz)], ground_y[_ext_idx(lx + 1, lz)]),
-						maxi(ground_y[_ext_idx(lx, lz - 1)], ground_y[_ext_idx(lx, lz + 1)]),
-					),
-				)
+			if wall_xn:
+				n_max_gy = maxi(n_max_gy, ground_y[ci_xn])
+			if wall_xp:
+				n_max_gy = maxi(n_max_gy, ground_y[ci_xp])
+			if wall_zn:
+				n_max_gy = maxi(n_max_gy, ground_y[ci_zn])
+			if wall_zp:
+				n_max_gy = maxi(n_max_gy, ground_y[ci_zp])
 			if not col_has_cav and n_max_gy <= gy:
 				continue
 			var y_start := 1 if col_has_cav else maxi(gy + 1, 1)
@@ -1205,8 +1289,8 @@ static func build_chunk(
 						)
 				# Horizontal walls facing into this non-opaque cell (caves, tunnels, shafts, cliff mouths).
 				var b_xn := _neighbor_block(blocks, nx_neg, nx_pos, nz_neg, nz_pos, lx - 1, ly, lz)
-				if is_terrain_block(b_xn) and (is_underground or (col_hard and ly <= ground_y[_ext_idx(lx - 1, lz)])):
-					var col_xn := _subsurface_color(b_xn, ly, ground_y[_ext_idx(lx - 1, lz)], base_wx + lx - 1, base_wz + lz)
+				if is_terrain_block(b_xn) and (is_underground or (wall_xn and ly <= ground_y[ci_xn])):
+					var col_xn := _subsurface_color(b_xn, ly, ground_y[ci_xn], base_wx + lx - 1, base_wz + lz)
 					_emit_quad_colored(
 						st_terrain,
 						Vector3(fx, fy, fz),
@@ -1217,8 +1301,8 @@ static func build_chunk(
 						col_xn,
 					)
 				var b_xp := _neighbor_block(blocks, nx_neg, nx_pos, nz_neg, nz_pos, lx + 1, ly, lz)
-				if is_terrain_block(b_xp) and (is_underground or (col_hard and ly <= ground_y[_ext_idx(lx + 1, lz)])):
-					var col_xp := _subsurface_color(b_xp, ly, ground_y[_ext_idx(lx + 1, lz)], base_wx + lx + 1, base_wz + lz)
+				if is_terrain_block(b_xp) and (is_underground or (wall_xp and ly <= ground_y[ci_xp])):
+					var col_xp := _subsurface_color(b_xp, ly, ground_y[ci_xp], base_wx + lx + 1, base_wz + lz)
 					_emit_quad_colored(
 						st_terrain,
 						Vector3(fx + 1.0, fy, fz + 1.0),
@@ -1229,8 +1313,8 @@ static func build_chunk(
 						col_xp,
 					)
 				var b_zn := _neighbor_block(blocks, nx_neg, nx_pos, nz_neg, nz_pos, lx, ly, lz - 1)
-				if is_terrain_block(b_zn) and (is_underground or (col_hard and ly <= ground_y[_ext_idx(lx, lz - 1)])):
-					var col_zn := _subsurface_color(b_zn, ly, ground_y[_ext_idx(lx, lz - 1)], base_wx + lx, base_wz + lz - 1)
+				if is_terrain_block(b_zn) and (is_underground or (wall_zn and ly <= ground_y[ci_zn])):
+					var col_zn := _subsurface_color(b_zn, ly, ground_y[ci_zn], base_wx + lx, base_wz + lz - 1)
 					_emit_quad_colored(
 						st_terrain,
 						Vector3(fx + 1.0, fy, fz),
@@ -1241,8 +1325,8 @@ static func build_chunk(
 						col_zn,
 					)
 				var b_zp := _neighbor_block(blocks, nx_neg, nx_pos, nz_neg, nz_pos, lx, ly, lz + 1)
-				if is_terrain_block(b_zp) and (is_underground or (col_hard and ly <= ground_y[_ext_idx(lx, lz + 1)])):
-					var col_zp := _subsurface_color(b_zp, ly, ground_y[_ext_idx(lx, lz + 1)], base_wx + lx, base_wz + lz + 1)
+				if is_terrain_block(b_zp) and (is_underground or (wall_zp and ly <= ground_y[ci_zp])):
+					var col_zp := _subsurface_color(b_zp, ly, ground_y[ci_zp], base_wx + lx, base_wz + lz + 1)
 					_emit_quad_colored(
 						st_terrain,
 						Vector3(fx, fy, fz + 1.0),
@@ -1499,6 +1583,7 @@ static func build_chunk(
 		"chests": chests,
 		"corner_h": corner_h,
 		"column_center_y": column_center_y,
+		"col_flags": col_flags,
 	}
 
 
