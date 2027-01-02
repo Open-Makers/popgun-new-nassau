@@ -3,7 +3,7 @@ extends RefCounted
 
 ## 3D actor, fauna, held-item, and anchored pirate ship builder for "PopGun — New Nassau".
 ##
-## Entity kind IDs match `crates/rules-survival/src/lib.rs`:
+## Entity kind IDs match `crates/rules-sandbox/src/lib.rs`:
 ##   0 = Player, 1 = Fish, 2 = Crab, 3 = Wild Boar, 4 = Wild Goat,
 ##   5 = Parrot, 6 = Island Native, 7 = Pirate Crew NPC, 8 = 18th-Century Lady NPC.
 

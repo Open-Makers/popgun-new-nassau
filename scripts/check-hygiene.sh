@@ -21,7 +21,7 @@ fi
 server_refs="$(grep -rIEn \
   --exclude-dir=.git --exclude-dir=.godot --exclude-dir=addons --exclude-dir=dist \
   --exclude='check-hygiene.sh' \
-  '(cargo run --bin popgun-|popgun-(fps|space|moba|survival)( |$))' . || true)"
+  '(cargo run --bin popgun-|popgun-(fps|space|moba|sandbox|survival)( |$))' . || true)"
 if [[ -n "${server_refs}" ]]; then
   printf 'error: closed server binary references found:\n%s\n' "${server_refs}" >&2
   exit 1

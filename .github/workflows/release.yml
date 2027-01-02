@@ -23,7 +23,7 @@ env:
   WIN_EXE: "NewNassau.exe"
   UNINSTALL_KEY: "NewNassau"
   BUNDLE_ID: "gg.maxc.popgun.nassau"
-  URL_SCHEME: "popgun-survival"
+  URL_SCHEME: "popgun-sandbox"
   GAME_REPO: "Open-Makers/popgun-new-nassau"
   GODOT_VERSION: "4.8-stable"
   GODOT_TEMPLATE_DIR: "4.8.stable"

@@ -2,5 +2,5 @@
 
 [ext_resource type="Script" path="res://sandbox.gd" id="1"]
 
-[node name="PopgunSurvivalSandbox" type="Node3D"]
+[node name="PopgunSandbox" type="Node3D"]
 script = ExtResource("1")
