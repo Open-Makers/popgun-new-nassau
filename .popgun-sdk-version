@@ -1,4 +1,4 @@
 SDK_REPO=Open-Makers/popgun-godot-sdk
-SDK_VERSION=v0.28.6
-SDK_ZIP=popgun-godot-sdk-v0.28.6.zip
-SDK_SHA256=f35503eb724a255f80d0c7185ca736a93545a56b21f9ee80d86a84a4f93a281f
+SDK_VERSION=v0.29.0
+SDK_ZIP=popgun-godot-sdk-v0.29.0.zip
+SDK_SHA256=6b5da2cb2badd5df5d946ab8ed8d323049303a85189449aa77d2a94001cbd777

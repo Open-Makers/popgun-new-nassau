@@ -166,6 +166,11 @@ static func _block_id_to_preview_key(block_id: int) -> String:
 		16: return "sail"
 		17: return "chest_wood"
 		18: return "iron"
+		20: return "reef"
+		21: return "deck"
+		22: return "deck"
+		23: return "coral"
+		24: return "fort"
 		_: return "reef"
 
 

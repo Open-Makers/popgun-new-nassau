@@ -33,6 +33,11 @@ const BLOCK_SAIL := 16
 const BLOCK_CHEST := 17
 const BLOCK_CANNON := 18
 const BLOCK_BEDROCK := 19
+const BLOCK_FURNACE := 20
+const BLOCK_DOOR_CLOSED := 21
+const BLOCK_DOOR_OPEN := 22
+const BLOCK_BED := 23
+const BLOCK_GRAVE := 24
 
 
 static func is_opaque(block_id: int) -> bool:
@@ -43,11 +48,21 @@ static func is_opaque(block_id: int) -> bool:
 		and block_id != BLOCK_COCONUT
 		and block_id != BLOCK_CHEST
 		and block_id != BLOCK_CANNON
+		and block_id != BLOCK_FURNACE
+		and block_id != BLOCK_DOOR_CLOSED
+		and block_id != BLOCK_DOOR_OPEN
+		and block_id != BLOCK_BED
+		and block_id != BLOCK_GRAVE
 	)
 
 
 static func is_solid(block_id: int) -> bool:
-	return block_id != BLOCK_AIR and block_id != BLOCK_WATER and block_id != BLOCK_TORCH
+	return (
+		block_id != BLOCK_AIR
+		and block_id != BLOCK_WATER
+		and block_id != BLOCK_TORCH
+		and block_id != BLOCK_DOOR_OPEN
+	)
 
 
 static func is_targetable(block_id: int) -> bool:
@@ -770,6 +785,62 @@ static func _emit_torch(buckets: Dictionary, fx: float, fy: float, fz: float) ->
 	_emit_tube(st_stick, base, head, 0.055, 0.045, 6, true)
 	_emit_tube(st_iron, head - Vector3(0.0, 0.08, 0.0), head + Vector3(0.0, 0.04, 0.0), 0.075, 0.095, 6, true)
 	_emit_ellipsoid(st_flame, head + Vector3(0.0, 0.14, 0.0), Vector3(0.085, 0.16, 0.085), 0.0, 0, 0, 4, 6)
+
+
+static func _emit_furnace(buckets: Dictionary, fx: float, fy: float, fz: float) -> void:
+	var st_stone := _bucket(buckets, "reef")
+	var st_iron := _bucket(buckets, "iron")
+	var st_flame := _bucket(buckets, "torch_flame")
+	# Stone kiln body + chimney cap + glowing hearth grate.
+	_emit_box(st_stone, fx + 0.08, fy, fz + 0.08, fx + 0.92, fy + 0.86, fz + 0.92)
+	_emit_box(st_stone, fx + 0.24, fy + 0.86, fz + 0.24, fx + 0.76, fy + 1.00, fz + 0.76)
+	_emit_box(st_iron, fx + 0.22, fy + 0.14, fz + 0.04, fx + 0.78, fy + 0.56, fz + 0.10)
+	_emit_box(st_flame, fx + 0.28, fy + 0.20, fz + 0.03, fx + 0.72, fy + 0.48, fz + 0.09)
+	_emit_box(st_iron, fx + 0.20, fy + 0.84, fz + 0.20, fx + 0.80, fy + 0.89, fz + 0.80)
+
+
+static func _emit_door(buckets: Dictionary, fx: float, fy: float, fz: float, is_open: bool) -> void:
+	var st_wood := _bucket(buckets, "deck")
+	var st_frame := _bucket(buckets, "fort")
+	var st_iron := _bucket(buckets, "iron")
+	# Door jamb posts on X edges.
+	_emit_box(st_frame, fx + 0.02, fy, fz + 0.40, fx + 0.12, fy + 1.0, fz + 0.60)
+	_emit_box(st_frame, fx + 0.88, fy, fz + 0.40, fx + 0.98, fy + 1.0, fz + 0.60)
+	_emit_box(st_frame, fx + 0.02, fy + 0.90, fz + 0.40, fx + 0.98, fy + 1.0, fz + 0.60)
+	if not is_open:
+		_emit_box(st_wood, fx + 0.12, fy, fz + 0.44, fx + 0.88, fy + 0.90, fz + 0.56)
+		_emit_box(st_iron, fx + 0.12, fy + 0.20, fz + 0.42, fx + 0.34, fy + 0.27, fz + 0.58)
+		_emit_box(st_iron, fx + 0.12, fy + 0.68, fz + 0.42, fx + 0.34, fy + 0.75, fz + 0.58)
+		_emit_box(st_iron, fx + 0.74, fy + 0.42, fz + 0.40, fx + 0.84, fy + 0.52, fz + 0.60)
+	else:
+		# Swung 90 deg open against the left jamb so the player walks cleanly through.
+		_emit_box(st_wood, fx + 0.10, fy, fz + 0.04, fx + 0.22, fy + 0.90, fz + 0.56)
+		_emit_box(st_iron, fx + 0.08, fy + 0.42, fz + 0.12, fx + 0.24, fy + 0.52, fz + 0.20)
+
+
+static func _emit_bed(buckets: Dictionary, fx: float, fy: float, fz: float) -> void:
+	var st_wood := _bucket(buckets, "fort")
+	var st_cloth := _bucket(buckets, "sail")
+	var st_blanket := _bucket(buckets, "coral")
+	# Low timber bunk + legs + canvas pillow & red wool blanket.
+	_emit_box(st_wood, fx + 0.06, fy + 0.18, fz + 0.04, fx + 0.94, fy + 0.32, fz + 0.96)
+	for lx_off in [0.08, 0.84]:
+		for lz_off in [0.06, 0.86]:
+			_emit_box(st_wood, fx + lx_off, fy, fz + lz_off, fx + lx_off + 0.08, fy + 0.18, fz + lz_off + 0.08)
+	_emit_box(st_wood, fx + 0.06, fy + 0.32, fz + 0.04, fx + 0.94, fy + 0.62, fz + 0.14)
+	_emit_box(st_cloth, fx + 0.14, fy + 0.32, fz + 0.14, fx + 0.86, fy + 0.46, fz + 0.40)
+	_emit_box(st_blanket, fx + 0.10, fy + 0.32, fz + 0.40, fx + 0.90, fy + 0.44, fz + 0.92)
+
+
+static func _emit_grave(buckets: Dictionary, fx: float, fy: float, fz: float) -> void:
+	var st_stone := _bucket(buckets, "reef")
+	var st_wood := _bucket(buckets, "fort")
+	var st_brass := _bucket(buckets, "torch_wood")
+	# Cairn mound + weathered pirate cross marker.
+	_emit_box(st_stone, fx + 0.12, fy, fz + 0.12, fx + 0.88, fy + 0.22, fz + 0.88)
+	_emit_box(st_wood, fx + 0.43, fy + 0.18, fz + 0.43, fx + 0.57, fy + 0.96, fz + 0.57)
+	_emit_box(st_wood, fx + 0.22, fy + 0.64, fz + 0.44, fx + 0.78, fy + 0.78, fz + 0.56)
+	_emit_box(st_brass, fx + 0.45, fy + 0.67, fz + 0.41, fx + 0.55, fy + 0.75, fz + 0.59)
 
 
 static func _emit_chest(buckets: Dictionary, fx: float, fy: float, fz: float) -> void:
@@ -1559,6 +1630,17 @@ static func build_chunk(
 					chests.append(Vector3i(lx, ly, lz))
 				elif b == BLOCK_CANNON:
 					_emit_cannon(buckets, fx, fy, fz)
+				elif b == BLOCK_FURNACE:
+					_emit_furnace(buckets, fx, fy, fz)
+					torches.append(Vector3i(lx, ly, lz))
+				elif b == BLOCK_DOOR_CLOSED:
+					_emit_door(buckets, fx, fy, fz, false)
+				elif b == BLOCK_DOOR_OPEN:
+					_emit_door(buckets, fx, fy, fz, true)
+				elif b == BLOCK_BED:
+					_emit_bed(buckets, fx, fy, fz)
+				elif b == BLOCK_GRAVE:
+					_emit_grave(buckets, fx, fy, fz)
 
 	var opaque_mesh: ArrayMesh = null
 	if not buckets.is_empty():

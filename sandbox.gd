@@ -11,6 +11,8 @@ extends Node3D
 const VoxelMesher = preload("res://voxel_mesher.gd")
 const NassauMaterials = preload("res://nassau_materials.gd")
 const NassauActors = preload("res://nassau_actors.gd")
+const NassauFx = preload("res://nassau_fx.gd")
+const NassauSocialUi = preload("res://nassau_social_ui.gd")
 
 const BLACKTIDE_MODELS_PATH := "res://blacktide_models.gd"
 const PIRATE_CREW_GLB_PATH := "res://models/pirate_crew.glb"
@@ -22,6 +24,9 @@ const ITEM_TOOL := NassauActors.ITEM_TOOL
 const ITEM_PROVISIONS := NassauActors.ITEM_PROVISIONS
 const ITEM_SHOVEL := NassauActors.ITEM_SHOVEL
 const ITEM_PICKAXE := NassauActors.ITEM_PICKAXE
+const ITEM_IRON_INGOT := 107
+const ITEM_LEATHER_ARMOR := 108
+const ITEM_IRON_ARMOR := 109
 const BREAK_SWING_INTERVAL := 0.36
 
 const UI_NAVY_BG := Color(0.043, 0.086, 0.125, 0.92)
@@ -76,8 +81,14 @@ const ITEM_PRIORITY_ORDER := [
 	ITEM_SHOVEL,
 	ITEM_PICKAXE,
 	ITEM_PROVISIONS,
+	ITEM_IRON_INGOT,
+	ITEM_LEATHER_ARMOR,
+	ITEM_IRON_ARMOR,
 	VoxelMesher.BLOCK_COCONUT,
 	VoxelMesher.BLOCK_WORKBENCH,
+	VoxelMesher.BLOCK_FURNACE,
+	VoxelMesher.BLOCK_DOOR_CLOSED,
+	VoxelMesher.BLOCK_BED,
 	VoxelMesher.BLOCK_PLANKS,
 	VoxelMesher.BLOCK_WALL,
 	VoxelMesher.BLOCK_THATCH,
@@ -108,6 +119,11 @@ const RECIPES := [
 	{"id": 10, "name": "Salvage Shovel", "out_id": ITEM_SHOVEL, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 2], [VoxelMesher.BLOCK_STONE, 1]]},
 	{"id": 11, "name": "Salvage Pickaxe", "out_id": ITEM_PICKAXE, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 3]]},
 	{"id": 9, "name": "Flintlock Pistol", "out_id": ITEM_FLINTLOCK, "out_qty": 1, "bench": true, "inputs": [[VoxelMesher.BLOCK_PLANKS, 2], [VoxelMesher.BLOCK_ORE, 3]]},
+	{"id": 12, "name": "Stone Furnace", "out_id": VoxelMesher.BLOCK_FURNACE, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_STONE, 6]]},
+	{"id": 13, "name": "Wooden Door", "out_id": VoxelMesher.BLOCK_DOOR_CLOSED, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_PLANKS, 4]]},
+	{"id": 14, "name": "Camp Bed (Respawn)", "out_id": VoxelMesher.BLOCK_BED, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 4], [VoxelMesher.BLOCK_LEAVES, 4]]},
+	{"id": 15, "name": "Leather Armor (-25% DMG)", "out_id": ITEM_LEATHER_ARMOR, "out_qty": 1, "bench": true, "inputs": [[VoxelMesher.BLOCK_LEAVES, 4], [ITEM_PROVISIONS, 2]]},
+	{"id": 16, "name": "Iron Armor (-50% DMG)", "out_id": ITEM_IRON_ARMOR, "out_qty": 1, "bench": true, "inputs": [[ITEM_IRON_INGOT, 4]]},
 ]
 
 const MENU_MUSIC_PATH := "res://audio/the_captains_lullaby.mp3"
@@ -258,6 +274,29 @@ var _sfx_chop: AudioStreamWAV
 var _sfx_mine: AudioStreamWAV
 var _sfx_debris_hit: AudioStreamWAV
 var _sfx_creak: AudioStreamWAV
+var _sfx_footsteps: Dictionary = {}
+var _sfx_collapse: AudioStreamWAV
+var _footstep_player: AudioStreamPlayer
+var _footstep_accum := 0.0
+var _last_step_pos := Vector3.ZERO
+
+# Phase 1 TPP + Phase 3-5 helpers & HUD state
+var _tpp_mode := false
+var _tpp_dist := 3.4
+var _local_avatar: Node3D
+var _fx: NassauFx
+var _social_ui: NassauSocialUi
+var _fx_root: Node3D
+var _stability_box: MeshInstance3D
+var _stability_text := ""
+var _vitals: Dictionary = {}
+var _hunger_bar: ProgressBar
+var _hunger_bar_label: Label
+var _hunger_fill_style: StyleBoxFlat
+var _armor_badge: Label
+var _bed_badge: Label
+var _hotbar_dur_bars: Array[ProgressBar] = []
+var _saved_servers: Array[Dictionary] = []
 var _sfx_thud: AudioStreamWAV
 var _music_mode := ""
 var _music_cache: Dictionary = {}
@@ -355,6 +394,18 @@ func _load_profile_cfg() -> void:
 	_fullscreen = bool(cfg.get_value("video", "fullscreen", false)) if loaded else false
 	_telemetry_on = bool(cfg.get_value("debug", "telemetry", false)) if loaded else false
 	_last_server = _sanitize_server_addr(String(cfg.get_value("network", "last_server", ""))) if loaded else ""
+	_saved_servers.clear()
+	if loaded:
+		var raw_list: Variant = cfg.get_value("network", "saved_servers", [])
+		if raw_list is Array:
+			for entry_var in raw_list:
+				if entry_var is Dictionary:
+					var addr := _sanitize_server_addr(String(entry_var.get("addr", "")))
+					if not addr.is_empty():
+						_saved_servers.append({
+							"addr": addr,
+							"label": String(entry_var.get("label", addr)).strip_edges(),
+						})
 	if not loaded or saved.is_empty():
 		_save_profile_cfg()
 
@@ -368,6 +419,7 @@ func _save_profile_cfg() -> void:
 	cfg.set_value("video", "fullscreen", _fullscreen)
 	cfg.set_value("debug", "telemetry", _telemetry_on)
 	cfg.set_value("network", "last_server", _last_server)
+	cfg.set_value("network", "saved_servers", _saved_servers)
 	cfg.save(PROFILE_PATH)
 
 
@@ -619,10 +671,17 @@ func _init_music() -> void:
 	_sfx_debris_hit = _build_procedural_hit_wav(2)
 	_sfx_creak = _build_chest_wav(true)
 	_sfx_thud = _build_chest_wav(false)
+	_sfx_footsteps = NassauFx.build_footstep_wavs()
+	_sfx_collapse = NassauFx.build_collapse_wav()
 	_sfx_player = AudioStreamPlayer.new()
 	_sfx_player.name = "IslandSfxPlayer"
 	_sfx_player.volume_db = -8.0
 	add_child(_sfx_player)
+
+	_footstep_player = AudioStreamPlayer.new()
+	_footstep_player.name = "FootstepSfxPlayer"
+	_footstep_player.volume_db = -14.0
+	add_child(_footstep_player)
 
 
 func _play_sfx(stream: AudioStreamWAV, pitch_min: float = 0.94, pitch_max: float = 1.08) -> void:
@@ -790,6 +849,13 @@ func _build_world_roots() -> void:
 	_avatars_root = Node3D.new()
 	_avatars_root.name = "Avatars"
 	add_child(_avatars_root)
+
+	_fx_root = Node3D.new()
+	_fx_root.name = "WorldFx"
+	add_child(_fx_root)
+	_fx = NassauFx.new()
+	_stability_box = _fx.build_stability_box()
+	_fx_root.add_child(_stability_box)
 
 	_lights_root = Node3D.new()
 	_lights_root.name = "TorchLights"
@@ -1044,6 +1110,8 @@ func _build_client() -> void:
 	_client.game_config_ready.connect(_on_game_config_ready)
 	_client.map_changed.connect(_on_map_changed)
 	_client.map_file_ready.connect(_on_map_file_ready)
+	_client.chat_received.connect(_on_chat_received)
+	_client.event_notice_received.connect(_on_event_notice_received)
 
 	_map_http = HTTPRequest.new()
 	_map_http.name = "MapFileHttp"
@@ -1337,12 +1405,20 @@ static func _item_meta(item_id: int) -> Dictionary:
 		VoxelMesher.BLOCK_SAIL: return {"name": "Sail", "full": "Canvas Sail", "color": Color(0.92, 0.88, 0.78)}
 		VoxelMesher.BLOCK_CANNON: return {"name": "Cannon", "full": "Deck Cannon", "color": Color(0.24, 0.25, 0.28)}
 		VoxelMesher.BLOCK_BEDROCK: return {"name": "Bedrock", "full": "Abyssal Bedrock", "color": Color(0.14, 0.14, 0.16)}
+		VoxelMesher.BLOCK_FURNACE: return {"name": "Furnace", "full": "Stone Furnace", "color": Color(0.45, 0.43, 0.42)}
+		VoxelMesher.BLOCK_DOOR_CLOSED: return {"name": "Door", "full": "Wooden Door", "color": Color(0.55, 0.36, 0.20)}
+		VoxelMesher.BLOCK_DOOR_OPEN: return {"name": "Door", "full": "Wooden Door", "color": Color(0.55, 0.36, 0.20)}
+		VoxelMesher.BLOCK_BED: return {"name": "Bed", "full": "Camp Bed", "color": Color(0.76, 0.24, 0.20)}
+		VoxelMesher.BLOCK_GRAVE: return {"name": "Grave", "full": "Loot Grave", "color": Color(0.48, 0.48, 0.50)}
 		ITEM_CUTLASS: return {"name": "Cutlass", "full": "Boarding Cutlass", "color": Color(0.76, 0.80, 0.86)}
 		ITEM_FLINTLOCK: return {"name": "Pistol", "full": "Flintlock Pistol", "color": Color(0.84, 0.66, 0.28)}
 		ITEM_TOOL: return {"name": "Hatchet", "full": "Salvage Hatchet", "color": Color(0.58, 0.62, 0.68)}
 		ITEM_SHOVEL: return {"name": "Shovel", "full": "Salvage Shovel", "color": Color(0.66, 0.54, 0.34)}
 		ITEM_PICKAXE: return {"name": "Pickaxe", "full": "Salvage Pickaxe", "color": Color(0.50, 0.54, 0.60)}
 		ITEM_PROVISIONS: return {"name": "Rations", "full": "Roasted Rations", "color": Color(0.68, 0.44, 0.22)}
+		ITEM_IRON_INGOT: return {"name": "Ingot", "full": "Iron Ingot", "color": Color(0.76, 0.78, 0.82)}
+		ITEM_LEATHER_ARMOR: return {"name": "Leather", "full": "Leather Armor", "color": Color(0.56, 0.35, 0.18)}
+		ITEM_IRON_ARMOR: return {"name": "Armor", "full": "Iron Armor", "color": Color(0.70, 0.74, 0.80)}
 		_: return {"name": "Item", "full": "Salvage Item", "color": Color(0.6, 0.6, 0.6)}
 
 
@@ -1378,7 +1454,7 @@ func _build_hotbar_ui() -> void:
 	_hud_layer.add_child(bottom_box)
 
 	var hint := Label.new()
-	hint.text = "WASD Move/Swim | Space Jump/Swim Up | LMB Gather/Hunt | RMB Place/Eat | Wheel/1-9 Item | 0 Bare Hands | E Open chest/Interact | F Eat | I Satchel | C Crafting Guide | F11 Fullscreen | F3 Telemetry | ESC Menu"
+	hint.text = "WASD Move/Swim | Space Jump | LMB Gather/Hunt | RMB Place/Eat | Wheel/1-9 Item | 0 Hands | E Interact | F Eat | V/F5 Camera | T Chat | I Satchel | C Craft | ESC Menu"
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 11)
 	hint.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
@@ -1453,6 +1529,57 @@ func _build_hotbar_ui() -> void:
 	_stam_bar_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_stam_bar.add_child(_stam_bar_label)
 
+	var hunger_bg := _make_panel_style(Color(0.12, 0.08, 0.04, 0.85), UI_BRASS_DIM, 1)
+	hunger_bg.set_corner_radius_all(4)
+	_hunger_fill_style = StyleBoxFlat.new()
+	_hunger_fill_style.bg_color = Color(0.84, 0.56, 0.16, 0.94)
+	_hunger_fill_style.set_corner_radius_all(3)
+	_hunger_bar = ProgressBar.new()
+	_hunger_bar.min_value = 0.0
+	_hunger_bar.max_value = 100.0
+	_hunger_bar.value = 100.0
+	_hunger_bar.show_percentage = false
+	_hunger_bar.custom_minimum_size = Vector2(130, 20)
+	_hunger_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hunger_bar.add_theme_stylebox_override("background", hunger_bg)
+	_hunger_bar.add_theme_stylebox_override("fill", _hunger_fill_style)
+	vitals_row.add_child(_hunger_bar)
+
+	_hunger_bar_label = Label.new()
+	_hunger_bar_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hunger_bar_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hunger_bar_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_hunger_bar_label.text = "FOOD 100"
+	_hunger_bar_label.add_theme_font_size_override("font_size", 11)
+	_hunger_bar_label.add_theme_color_override("font_color", Color(1.0, 0.97, 0.88))
+	_hunger_bar_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
+	_hunger_bar_label.add_theme_constant_override("shadow_offset_x", 1)
+	_hunger_bar_label.add_theme_constant_override("shadow_offset_y", 1)
+	_hunger_bar_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hunger_bar.add_child(_hunger_bar_label)
+
+	_armor_badge = Label.new()
+	_armor_badge.text = ""
+	_armor_badge.visible = false
+	_armor_badge.add_theme_font_size_override("font_size", 11)
+	_armor_badge.add_theme_color_override("font_color", Color(0.76, 0.88, 1.0))
+	_armor_badge.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
+	_armor_badge.add_theme_constant_override("shadow_offset_x", 1)
+	_armor_badge.add_theme_constant_override("shadow_offset_y", 1)
+	_armor_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vitals_row.add_child(_armor_badge)
+
+	_bed_badge = Label.new()
+	_bed_badge.text = "BED"
+	_bed_badge.visible = false
+	_bed_badge.add_theme_font_size_override("font_size", 11)
+	_bed_badge.add_theme_color_override("font_color", Color(0.95, 0.78, 0.42))
+	_bed_badge.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
+	_bed_badge.add_theme_constant_override("shadow_offset_x", 1)
+	_bed_badge.add_theme_constant_override("shadow_offset_y", 1)
+	_bed_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vitals_row.add_child(_bed_badge)
+
 	_empty_hotbar_label = Label.new()
 	_empty_hotbar_label.text = "Empty hands — [LMB] chop coconut palms or gather sand; craft a pickaxe [C] to mine stone; [E] opens chests  |  [I] Satchel  |  [C] Crafting Guide"
 	_empty_hotbar_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1504,6 +1631,37 @@ func _build_hotbar_ui() -> void:
 		count_lbl.add_theme_font_size_override("font_size", 12)
 		vbox.add_child(count_lbl)
 		_hotbar_counts.append(count_lbl)
+
+		var dur_bar := ProgressBar.new()
+		dur_bar.min_value = 0.0
+		dur_bar.max_value = 100.0
+		dur_bar.value = 100.0
+		dur_bar.show_percentage = false
+		dur_bar.custom_minimum_size = Vector2(56, 4)
+		dur_bar.visible = false
+		dur_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var d_bg := StyleBoxFlat.new()
+		d_bg.bg_color = Color(0.08, 0.08, 0.10, 0.85)
+		var d_fill := StyleBoxFlat.new()
+		d_fill.bg_color = Color(0.32, 0.86, 0.44, 0.95)
+		dur_bar.add_theme_stylebox_override("background", d_bg)
+		dur_bar.add_theme_stylebox_override("fill", d_fill)
+		vbox.add_child(dur_bar)
+		_hotbar_dur_bars.append(dur_bar)
+
+	_social_ui = NassauSocialUi.new()
+	_social_ui.build_chat_ui(_hud_layer, _on_chat_send, _on_chat_close)
+	_social_ui.build_toast_ui(_hud_layer)
+
+
+func _on_chat_send(text: String) -> void:
+	if _client != null and _client.is_connected_to_server():
+		_client.send_chat(text)
+	_set_overlay_state(false, false, false)
+
+
+func _on_chat_close() -> void:
+	_set_overlay_state(false, false, false)
 
 
 # Owned item ids (qty > 0) in belt priority order, unknown ids last.
@@ -1690,6 +1848,37 @@ func _build_menu_ui() -> void:
 	_status_label.add_theme_font_size_override("font_size", 13)
 	vbox.add_child(_status_label)
 
+	if _social_ui != null:
+		_social_ui.build_server_browser(
+			vbox,
+			_on_browser_pick_server,
+			_on_browser_save_server,
+			_on_browser_remove_server
+		)
+		_social_ui.refresh_server_browser(_saved_servers)
+
+
+func _on_browser_pick_server(addr: String) -> void:
+	_addr_edit.text = addr
+	if not _client.is_connected_to_server():
+		_on_connect_pressed()
+
+
+func _on_browser_save_server() -> void:
+	var addr := _sanitize_server_addr(_addr_edit.text)
+	if addr.is_empty():
+		return
+	_upsert_saved_server(addr)
+
+
+func _on_browser_remove_server(addr: String) -> void:
+	for i in range(_saved_servers.size() - 1, -1, -1):
+		if String(_saved_servers[i].get("addr", "")) == addr:
+			_saved_servers.remove_at(i)
+	_save_profile_cfg()
+	if _social_ui != null:
+		_social_ui.refresh_server_browser(_saved_servers)
+
 
 func _build_inv_ui() -> void:
 	_inv_overlay = CenterContainer.new()
@@ -1837,7 +2026,7 @@ func _build_chest_ui() -> void:
 	head.add_child(_chest_title)
 
 	var sub := Label.new()
-	sub.text = "Click: move 1  ·  Shift+Click: move whole stack  ·  ESC / E: close without taking anything"
+	sub.text = "LMB: move 1  ·  RMB: split half  ·  Shift+LMB: whole stack  ·  Drag & Drop between panes  ·  ESC / E: close"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.add_theme_font_size_override("font_size", 12)
 	sub.add_theme_color_override("font_color", UI_TEAL_SUB)
@@ -1846,8 +2035,8 @@ func _build_chest_ui() -> void:
 	var columns := HBoxContainer.new()
 	columns.add_theme_constant_override("separation", 16)
 	vbox.add_child(columns)
-	_chest_grid = _build_chest_column(columns, "SHARED CHEST  →  click to take")
-	_bag_grid = _build_chest_column(columns, "YOUR SATCHEL  →  click to store")
+	_chest_grid = _build_chest_column(columns, "SHARED CHEST  →  click or drag to take", true)
+	_bag_grid = _build_chest_column(columns, "YOUR SATCHEL  →  click or drag to store", false)
 
 	var close_btn := Button.new()
 	close_btn.text = "Close [ESC]"
@@ -1855,7 +2044,58 @@ func _build_chest_ui() -> void:
 	vbox.add_child(close_btn)
 
 
-func _build_chest_column(parent: Control, title_text: String) -> GridContainer:
+class _ChestDropScroll extends ScrollContainer:
+	var target_is_chest := false
+	var on_drop_cb: Callable
+
+	func _can_drop_data(_at_position: Vector2, data: Variant) -> bool:
+		if not (data is Dictionary):
+			return false
+		var d: Dictionary = data
+		return bool(d.get("from_chest", false)) != target_is_chest and int(d.get("item_id", 0)) > 0
+
+	func _drop_data(_at_position: Vector2, data: Variant) -> void:
+		if on_drop_cb.is_valid() and data is Dictionary:
+			on_drop_cb.call(data)
+
+
+class _ChestSlotButton extends Button:
+	var item_id := 0
+	var stack_qty := 0
+	var from_chest := false
+	var on_right_click: Callable
+	var on_drop_cb: Callable
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+				if on_right_click.is_valid():
+					on_right_click.call()
+				accept_event()
+
+	func _get_drag_data(_at_position: Vector2) -> Variant:
+		if item_id <= 0 or stack_qty <= 0:
+			return null
+		var qty := stack_qty if Input.is_key_pressed(KEY_SHIFT) else maxi(1, stack_qty / 2 if Input.is_key_pressed(KEY_ALT) else stack_qty)
+		var preview := Label.new()
+		preview.text = "%s ×%d" % [String(get_meta("label", "Item")), qty]
+		preview.add_theme_font_size_override("font_size", 13)
+		set_drag_preview(preview)
+		return {"item_id": item_id, "qty": qty, "from_chest": from_chest}
+
+	func _can_drop_data(_at_position: Vector2, data: Variant) -> bool:
+		if not (data is Dictionary):
+			return false
+		var d: Dictionary = data
+		return bool(d.get("from_chest", false)) != from_chest and int(d.get("item_id", 0)) > 0
+
+	func _drop_data(_at_position: Vector2, data: Variant) -> void:
+		if on_drop_cb.is_valid() and data is Dictionary:
+			on_drop_cb.call(data)
+
+
+func _build_chest_column(parent: Control, title_text: String, is_chest: bool) -> GridContainer:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 6)
 	parent.add_child(col)
@@ -1865,7 +2105,10 @@ func _build_chest_column(parent: Control, title_text: String) -> GridContainer:
 	title.add_theme_font_size_override("font_size", 13)
 	title.add_theme_color_override("font_color", UI_BRASS)
 	col.add_child(title)
-	var scroll := ScrollContainer.new()
+	var scroll := _ChestDropScroll.new()
+	scroll.target_is_chest = is_chest
+	scroll.on_drop_cb = func(data: Dictionary) -> void:
+		_on_chest_transfer_qty(int(data["item_id"]), int(data["qty"]), bool(data["from_chest"]))
 	scroll.custom_minimum_size = Vector2(404, 300)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	col.add_child(scroll)
@@ -1885,7 +2128,40 @@ func _fill_item_grid(grid: GridContainer, items: Dictionary, from_chest: bool) -
 	for iid in _ordered_item_ids(items):
 		var target_id := iid
 		var qty := int(items.get(iid, 0))
-		grid.add_child(_make_slot_button(iid, qty, false, func() -> void: _on_chest_slot_pressed(target_id, from_chest)))
+		var btn := _ChestSlotButton.new()
+		btn.item_id = target_id
+		btn.stack_qty = qty
+		btn.from_chest = from_chest
+		btn.set_meta("label", String(_item_meta(target_id)["full"]))
+		btn.custom_minimum_size = Vector2(190, 40)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var row := HBoxContainer.new()
+		row.set_anchors_preset(Control.PRESET_FULL_RECT)
+		row.offset_left = 6
+		row.offset_right = -6
+		row.add_theme_constant_override("separation", 6)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		btn.add_child(row)
+		row.add_child(_ItemIcon.new(target_id, Vector2(34, 30)))
+		var name_lbl := Label.new()
+		name_lbl.text = String(_item_meta(target_id)["full"])
+		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_lbl.clip_text = true
+		name_lbl.add_theme_font_size_override("font_size", 12)
+		name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(name_lbl)
+		var count_lbl := Label.new()
+		count_lbl.text = "×%d" % qty
+		count_lbl.add_theme_font_size_override("font_size", 13)
+		count_lbl.add_theme_color_override("font_color", UI_GOLD_TEXT)
+		count_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(count_lbl)
+		btn.pressed.connect(func() -> void: _on_chest_slot_pressed(target_id, from_chest))
+		btn.on_right_click = func() -> void:
+			_on_chest_transfer_qty(target_id, maxi(1, qty / 2), from_chest)
+		btn.on_drop_cb = func(data: Dictionary) -> void:
+			_on_chest_transfer_qty(int(data["item_id"]), int(data["qty"]), bool(data["from_chest"]))
+		grid.add_child(btn)
 
 
 # The rebuild signature (chest rev + bag contents) avoids recreating buttons every frame.
@@ -1918,15 +2194,24 @@ func _update_chest_ui(delta: float) -> void:
 
 
 func _on_chest_slot_pressed(item_id: int, from_chest: bool) -> void:
-	# One request at a time so each transfer carries the revision of the latest sync.
-	if _client.pending_action_count() > 0:
-		return
 	var source: Dictionary = _client.get_chest().get("items", {}) if from_chest else _inventory
 	var stack := int(source.get(item_id, 0))
 	if stack <= 0:
 		return
 	var qty := stack if Input.is_key_pressed(KEY_SHIFT) else 1
-	if _client.chest_transfer(item_id, qty, not from_chest):
+	_on_chest_transfer_qty(item_id, qty, from_chest)
+
+
+func _on_chest_transfer_qty(item_id: int, qty: int, from_chest: bool) -> void:
+	# One request at a time so each transfer carries the revision of the latest sync.
+	if _client.pending_action_count() > 0:
+		return
+	var source: Dictionary = _client.get_chest().get("items", {}) if from_chest else _inventory
+	var stack := int(source.get(item_id, 0))
+	var clamped := clampi(qty, 1, stack)
+	if clamped <= 0:
+		return
+	if _client.chest_transfer(item_id, clamped, not from_chest):
 		_play_sfx(_sfx_chop, 1.2, 1.3)
 
 
@@ -2199,8 +2484,25 @@ func _apply_launch_args() -> void:
 func _remember_connected_server() -> void:
 	var addr := _sanitize_server_addr(_pending_addr)
 	if not addr.is_empty():
-		_last_server = addr if addr.contains(":") else "%s:7777" % addr
-		_save_profile_cfg()
+		var full := addr if addr.contains(":") else "%s:7777" % addr
+		_last_server = full
+		_upsert_saved_server(full)
+
+
+func _upsert_saved_server(raw_addr: String) -> void:
+	var addr := _sanitize_server_addr(raw_addr)
+	if addr.is_empty():
+		return
+	var full := addr if addr.contains(":") else "%s:7777" % addr
+	for i in range(_saved_servers.size() - 1, -1, -1):
+		if String(_saved_servers[i].get("addr", "")) == full:
+			_saved_servers.remove_at(i)
+	_saved_servers.insert(0, {"addr": full, "label": full})
+	if _saved_servers.size() > 8:
+		_saved_servers.resize(8)
+	_save_profile_cfg()
+	if _social_ui != null:
+		_social_ui.refresh_server_browser(_saved_servers)
 
 
 func _on_connect_pressed() -> void:
@@ -2235,7 +2537,8 @@ func _set_overlay_state(menu: bool, inv: bool, craft: bool, chest: bool = false)
 		_inv_overlay.visible = _inv_open
 	if _craft_overlay != null:
 		_craft_overlay.visible = _craft_open
-	var playing := not _menu_open and not _inv_open and not _craft_open and not _chest_open
+	var chat_open := _social_ui != null and _social_ui.is_chat_open()
+	var playing := not _menu_open and not _inv_open and not _craft_open and not _chest_open and not chat_open
 	if _crosshair != null:
 		_crosshair.visible = playing
 	if playing:
@@ -2352,10 +2655,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		var is_e := ke.keycode == KEY_E or ke.physical_keycode == KEY_E
 		if ke.keycode == KEY_ESCAPE:
-			if _inv_open or _craft_open or _chest_open:
+			if _social_ui != null and _social_ui.is_chat_open():
+				_social_ui.close_chat()
+				_set_overlay_state(false, false, false)
+			elif _inv_open or _craft_open or _chest_open:
 				_set_overlay_state(false, false, false)
 			elif _client.is_connected_to_server():
 				_set_overlay_state(not _menu_open, false, false)
+			return
+		if _social_ui != null and _social_ui.is_chat_open():
 			return
 		if _chest_open and is_e:
 			_close_chest_ui()
@@ -2372,6 +2680,15 @@ func _unhandled_input(event: InputEvent) -> void:
 					_sync_inventory(true)
 				return
 		if _menu_open or _inv_open or _craft_open or _chest_open:
+			return
+		if ke.keycode == KEY_V or ke.keycode == KEY_F5:
+			_tpp_mode = not _tpp_mode
+			_flash_hint("Third-Person Camera" if _tpp_mode else "First-Person Camera")
+			return
+		if (ke.keycode == KEY_T or ke.keycode == KEY_ENTER) and _client.is_connected_to_server():
+			if _social_ui != null:
+				_social_ui.open_chat()
+				_set_overlay_state(false, false, false)
 			return
 		if ke.keycode == KEY_0:
 			_cancel_break()
@@ -2392,7 +2709,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_try_consume_food()
 			return
 
-	if _menu_open or _inv_open or _craft_open or _chest_open:
+	if _menu_open or _inv_open or _craft_open or _chest_open or (_social_ui != null and _social_ui.is_chat_open()):
 		return
 
 	if event is InputEventMouseMotion:
@@ -2457,6 +2774,7 @@ func _process(delta: float) -> void:
 		return
 
 	_island_state = _client.get_island_state()
+	_vitals = _client.get_player_vitals()
 	var dseq: int = int(_island_state.get("debris_seq", 0))
 	if _last_debris_seq < 0:
 		_last_debris_seq = dseq
@@ -2468,12 +2786,14 @@ func _process(delta: float) -> void:
 		_play_sfx(_sfx_debris_hit, 0.88, 1.06)
 
 	_sync_entities(delta)
+	_update_camera_boom()
 	_push_movement_input()
 	_sync_inventory()
 	_update_chunks()
 	if _ocean_bounds_dirty:
 		_update_ocean_skirt()
 	_update_water_and_ambient_audio(delta)
+	_update_footsteps(delta)
 	_update_target_ray()
 	_update_break_hold(delta)
 	_update_chest_ui(delta)
@@ -2482,6 +2802,10 @@ func _process(delta: float) -> void:
 	_update_first_person_hand(delta)
 	_update_chest_lids(delta)
 	_update_torch_lights()
+	if _fx != null:
+		_fx.update_bursts(delta)
+	if _social_ui != null:
+		_social_ui.update(delta)
 	_update_hud()
 
 
@@ -2733,6 +3057,7 @@ func _crab_ground_y(p: Vector3, server_y: float) -> float:
 
 func _sync_entities(delta: float) -> void:
 	var entities := _client.get_entities()
+	var roster: Dictionary = _client.get_player_roster()
 	var seen_ids: Dictionary = {}
 	_entity_cache.clear()
 	for e_var in entities:
@@ -2768,6 +3093,13 @@ func _sync_entities(delta: float) -> void:
 			_my_hp = new_hp
 			_my_stamina = float(e.get("shield", 100.0))
 			_camera_rig.position = _my_pos + Vector3(0.0, EYE_HEIGHT, 0.0)
+			if _local_avatar == null and _avatars_root != null:
+				_local_avatar = NassauActors.build_actor(NassauActors.ENTITY_PLAYER, _client.get_player_id() + 17, _pirate_models)
+				_avatars_root.add_child(_local_avatar)
+			if _local_avatar != null:
+				_local_avatar.visible = _tpp_mode and alive
+				_local_avatar.position = _my_pos
+				_local_avatar.rotation.y = _yaw
 			continue
 
 		seen_ids[eid] = true
@@ -2799,6 +3131,8 @@ func _sync_entities(delta: float) -> void:
 			avatar.rotation.y = srv_yaw
 			NassauActors.set_actor_carcass(avatar, is_carcass, kind)
 			_avatars[eid] = avatar
+			if kind == NassauActors.ENTITY_PLAYER:
+				_update_player_nametag(avatar, int(e.get("owner", 0)), roster)
 			motion = {
 				"target": render_pos,
 				"vel": Vector3.ZERO,
@@ -2831,6 +3165,8 @@ func _sync_entities(delta: float) -> void:
 				avatar.position = render_pos
 			else:
 				avatar.position = avatar.position.lerp(render_pos, clampf(delta * 14.0, 0.0, 1.0))
+			if kind == NassauActors.ENTITY_PLAYER:
+				_update_player_nametag(avatar, int(e.get("owner", 0)), roster)
 			if is_crab:
 				# Re-ground at the displayed (interpolated) XZ so the crab never sinks under the beach or boxes.
 				avatar.position.y = _crab_ground_y(avatar.position, pos.y) + carcass_lift
@@ -2896,6 +3232,9 @@ func _sync_inventory(force_refresh: bool = false) -> void:
 
 func _update_first_person_hand(delta: float) -> void:
 	if _fp_hand_mount == null:
+		return
+	if _tpp_mode:
+		_fp_hand_mount.visible = false
 		return
 	var active_id: int = _active_item_id()
 	var has_item := active_id > 0 and int(_inventory.get(active_id, 0)) > 0
@@ -3310,10 +3649,11 @@ static func _ray_voxel_entry_t(origin: Vector3, dir: Vector3, cell: Vector3i) ->
 	return t_near if t_near <= t_far else INF
 
 
-# Everything is selected strictly along the camera's centre ray (the crosshair dot).
+# Everything is selected strictly along the player eye ray so TPP camera offset never shifts reach.
 func _update_target_ray() -> void:
-	var origin := _camera.global_position
-	var dir := -_camera.global_transform.basis.z
+	var origin := _my_pos + Vector3(0.0, EYE_HEIGHT, 0.0)
+	var look_basis := Basis(Vector3.UP, _yaw) * Basis(Vector3.RIGHT, _pitch)
+	var dir := -look_basis.z
 
 	var hit := VoxelMesher.raycast_voxel(
 		origin,
@@ -3410,7 +3750,15 @@ func _find_nearby_interactable() -> Dictionary:
 			for dx in range(-reach, reach + 1):
 				var cell := Vector3i(cx + dx, cy + dy, cz + dz)
 				var b := _client.get_block(cell.x, cell.y, cell.z)
-				if b != VoxelMesher.BLOCK_CHEST and b != VoxelMesher.BLOCK_WORKBENCH:
+				if (
+					b != VoxelMesher.BLOCK_CHEST
+					and b != VoxelMesher.BLOCK_WORKBENCH
+					and b != VoxelMesher.BLOCK_FURNACE
+					and b != VoxelMesher.BLOCK_DOOR_CLOSED
+					and b != VoxelMesher.BLOCK_DOOR_OPEN
+					and b != VoxelMesher.BLOCK_BED
+					and b != VoxelMesher.BLOCK_GRAVE
+				):
 					continue
 				var center := Vector3(cell) + Vector3(0.5, 0.5, 0.5)
 				var to_cell := center - eye
@@ -3444,7 +3792,15 @@ func _on_interact_pressed() -> void:
 	var bid := 0
 	if bool(_current_hit.get("hit", false)):
 		var hit_bid: int = int(_current_hit.get("block", 0))
-		if hit_bid == VoxelMesher.BLOCK_CHEST or hit_bid == VoxelMesher.BLOCK_WORKBENCH:
+		if (
+			hit_bid == VoxelMesher.BLOCK_CHEST
+			or hit_bid == VoxelMesher.BLOCK_WORKBENCH
+			or hit_bid == VoxelMesher.BLOCK_FURNACE
+			or hit_bid == VoxelMesher.BLOCK_DOOR_CLOSED
+			or hit_bid == VoxelMesher.BLOCK_DOOR_OPEN
+			or hit_bid == VoxelMesher.BLOCK_BED
+			or hit_bid == VoxelMesher.BLOCK_GRAVE
+		):
 			bid = hit_bid
 			target_pos = _current_hit["pos"]
 	if bid == 0:
@@ -3452,13 +3808,28 @@ func _on_interact_pressed() -> void:
 		if not nearby.is_empty():
 			bid = int(nearby["block"])
 			target_pos = nearby["pos"]
-	if bid == VoxelMesher.BLOCK_CHEST:
+	if bid == VoxelMesher.BLOCK_CHEST or bid == VoxelMesher.BLOCK_GRAVE:
 		_try_open_chest(target_pos)
 	elif bid == VoxelMesher.BLOCK_WORKBENCH:
 		_set_overlay_state(false, false, true)
 		_sync_inventory(true)
+	elif bid == VoxelMesher.BLOCK_FURNACE:
+		if _client.smelt_at(target_pos.x, target_pos.y, target_pos.z):
+			_action_cd = ACTION_COOLDOWN
+			_play_sfx(_sfx_mine, 0.85, 1.0)
+			_flash_hint("Smelted 1 Iron Ingot")
+		else:
+			_flash_hint("Need 1 Iron Ore + 1 Wood/Planks to smelt")
+	elif bid == VoxelMesher.BLOCK_DOOR_CLOSED or bid == VoxelMesher.BLOCK_DOOR_OPEN:
+		if _client.toggle_door(target_pos.x, target_pos.y, target_pos.z):
+			_action_cd = ACTION_COOLDOWN
+			_play_sfx(_sfx_creak, 0.92, 1.08)
+	elif bid == VoxelMesher.BLOCK_BED:
+		if _client.set_bed(target_pos.x, target_pos.y, target_pos.z):
+			_action_cd = ACTION_COOLDOWN
+			_flash_hint("Respawn point set to Camp Bed")
 	else:
-		_flash_hint("Aim at a nearby chest and press [E]")
+		_flash_hint("Aim at a chest, furnace, door, bed, or grave and press [E]")
 
 
 func _try_harvest_carcass() -> bool:
@@ -3480,7 +3851,8 @@ func _try_open_chest(target_pos: Variant = null) -> bool:
 		pos = _current_hit["pos"]
 	else:
 		return false
-	if _client.get_block(pos.x, pos.y, pos.z) != VoxelMesher.BLOCK_CHEST:
+	var b_at := _client.get_block(pos.x, pos.y, pos.z)
+	if b_at != VoxelMesher.BLOCK_CHEST and b_at != VoxelMesher.BLOCK_GRAVE:
 		return false
 	if _client.open_chest(pos.x, pos.y, pos.z):
 		_action_cd = ACTION_COOLDOWN
@@ -3660,7 +4032,10 @@ func _update_break_hold(delta: float) -> void:
 		and _my_pos.distance_to(center) <= _reach_dist
 	)
 	if not still_valid:
-		# Retarget (or block gone): drop progress, then keep holding on whatever is now aimed at.
+		# Retarget (or block gone): spawn chip burst if the block broke, then re-acquire.
+		if _client.get_block(_break_pos.x, _break_pos.y, _break_pos.z) != _break_block and _fx != null and _fx_root != null:
+			var meta: Dictionary = _item_meta(_break_block)
+			_fx.spawn_break_burst(_fx_root, Vector3(_break_pos) + Vector3(0.5, 0.5, 0.5), meta.get("color", Color(0.6, 0.55, 0.45)))
 		_breaking = false
 		_client.release_break()
 		_break_bar.visible = false
@@ -3770,6 +4145,45 @@ func _update_hud() -> void:
 		var stam_clamped := clampf(_my_stamina, 0.0, _max_stamina)
 		_stam_bar.value = stam_clamped
 		_stam_bar_label.text = "STAM %.0f" % stam_clamped
+	if _hunger_bar != null:
+		var hunger_val := clampf(float(_vitals.get("hunger", 100.0)), 0.0, 100.0)
+		_hunger_bar.value = hunger_val
+		_hunger_bar_label.text = "FOOD %.0f" % hunger_val
+		if _hunger_fill_style != null:
+			_hunger_fill_style.bg_color = Color(0.86, 0.24, 0.18, 0.96) if hunger_val <= 20.0 else Color(0.84, 0.56, 0.16, 0.94)
+	if _armor_badge != null:
+		var armor_pct := int(_vitals.get("armor_pct", 0))
+		_armor_badge.visible = armor_pct > 0
+		if armor_pct > 0:
+			_armor_badge.text = "ARMOR %d%%" % armor_pct
+	if _bed_badge != null:
+		_bed_badge.visible = bool(_vitals.get("bed_set", false))
+	var durs: Dictionary = _vitals.get("durabilities", {})
+	for i in range(mini(_hotbar_dur_bars.size(), _hotbar_items.size())):
+		var iid: int = _hotbar_items[i]
+		var bar: ProgressBar = _hotbar_dur_bars[i]
+		if durs.has(iid):
+			var info: Dictionary = durs[iid]
+			var cur := float(info.get("cur", 0))
+			var mx := maxf(1.0, float(info.get("max", 1)))
+			bar.max_value = mx
+			bar.value = cur
+			bar.visible = true
+		else:
+			bar.visible = false
+	_stability_text = ""
+	if _fx != null and _stability_box != null:
+		if bool(_current_hit.get("hit", false)) and _client.is_connected_to_server():
+			var sel_id := _active_item_id()
+			var holding_build := sel_id > 0 and sel_id < 100
+			_stability_text = NassauFx.update_stability_box(
+				_stability_box,
+				_client,
+				_current_hit,
+				holding_build,
+			)
+		else:
+			_stability_box.visible = false
 
 	_nassau_banner.text = (
 		"%s (Tier %d/4) · Pirate Ships Anchored: %d/%d · Harbor %d/12 · Shipyard %d/8 · Town %d/14"
@@ -3805,6 +4219,16 @@ func _update_hud() -> void:
 		var b_id: int = int(_current_hit.get("block", 0))
 		if b_id == VoxelMesher.BLOCK_CHEST:
 			prompt = "[E / LMB] Open Shared Chest"
+		elif b_id == VoxelMesher.BLOCK_GRAVE:
+			prompt = "[E] Recover Loot from Grave"
+		elif b_id == VoxelMesher.BLOCK_FURNACE:
+			prompt = "[E] Smelt Iron Ingot (1 Ore + 1 Wood/Planks)"
+		elif b_id == VoxelMesher.BLOCK_DOOR_CLOSED:
+			prompt = "[E] Open Wooden Door"
+		elif b_id == VoxelMesher.BLOCK_DOOR_OPEN:
+			prompt = "[E] Close Wooden Door"
+		elif b_id == VoxelMesher.BLOCK_BED:
+			prompt = "[E] Set Respawn Bed"
 		elif b_id == VoxelMesher.BLOCK_BEDROCK:
 			prompt = "Abyssal Bedrock — Unbreakable"
 		elif b_id == VoxelMesher.BLOCK_WORKBENCH:
@@ -3820,7 +4244,84 @@ func _update_hud() -> void:
 		else:
 			var bmeta: Dictionary = _item_meta(b_id)
 			prompt = "[LMB] Gather %s" % String(bmeta["full"])
+		if not _stability_text.is_empty():
+			prompt += "  |  %s" % _stability_text
 	_prompt_label.text = _hint_text if _hint_timer > 0.0 else prompt
+
+
+func _update_camera_boom() -> void:
+	if _camera == null:
+		return
+	if not _tpp_mode:
+		_camera.position = Vector3.ZERO
+		return
+	var eye := _my_pos + Vector3(0.0, EYE_HEIGHT, 0.0)
+	var look_basis := Basis(Vector3.UP, _yaw) * Basis(Vector3.RIGHT, _pitch)
+	var back_dir := look_basis.z
+	var dist := _tpp_dist
+	var steps := 14
+	for i in range(1, steps + 1):
+		var d := _tpp_dist * (float(i) / float(steps))
+		var sample := eye + back_dir * d
+		var blk := _client.get_block(int(floor(sample.x)), int(floor(sample.y)), int(floor(sample.z)))
+		if VoxelMesher.is_solid(blk):
+			dist = maxf(0.45, d - 0.35)
+			break
+	_camera.position = Vector3(0.0, 0.25, dist)
+
+
+func _update_footsteps(delta: float) -> void:
+	if _footstep_player == null or _sfx_footsteps.is_empty() or _my_hp <= 0.0:
+		return
+	var horiz_delta := Vector2(_my_pos.x - _last_step_pos.x, _my_pos.z - _last_step_pos.z).length()
+	_last_step_pos = _my_pos
+	if horiz_delta > 3.0 or horiz_delta < 0.001:
+		return
+	var below := _client.get_block(int(floor(_my_pos.x)), int(floor(_my_pos.y - 0.15)), int(floor(_my_pos.z)))
+	if not VoxelMesher.is_solid(below) and _in_water_state == 0:
+		return
+	_footstep_accum += horiz_delta
+	if _footstep_accum < 1.85:
+		return
+	_footstep_accum = 0.0
+	var mat := "water" if _in_water_state > 0 else NassauFx.surface_kind_for_block(below)
+	var wav: AudioStreamWAV = _sfx_footsteps.get(mat)
+	if wav != null:
+		_footstep_player.stream = wav
+		_footstep_player.pitch_scale = randf_range(0.90, 1.12)
+		_footstep_player.play()
+
+
+func _update_player_nametag(avatar: Node3D, owner_id: int, roster: Dictionary) -> void:
+	var tag: Label3D = avatar.get_node_or_null("NameTag") as Label3D
+	var display := String(roster.get(owner_id, "")).strip_edges()
+	if display.is_empty():
+		display = "Pirate #%d" % owner_id
+	if tag == null:
+		tag = Label3D.new()
+		tag.name = "NameTag"
+		tag.position = Vector3(0.0, 2.15, 0.0)
+		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		tag.no_depth_test = false
+		tag.pixel_size = 0.0065
+		tag.font_size = 28
+		tag.outline_size = 6
+		tag.modulate = Color(1.0, 0.96, 0.84)
+		avatar.add_child(tag)
+	if tag.text != display:
+		tag.text = display
+
+
+func _on_chat_received(_sender_id: int, sender_name: String, text: String) -> void:
+	if _social_ui != null:
+		_social_ui.add_chat_line(sender_name, text)
+
+
+func _on_event_notice_received(kind: int, text: String) -> void:
+	if _social_ui != null:
+		_social_ui.push_notice(kind, text)
+	if kind == 1 and _sfx_collapse != null:
+		_play_sfx(_sfx_collapse, 0.92, 1.05)
 
 
 class _Crosshair extends Control:
@@ -3879,6 +4380,27 @@ class _ItemIcon extends Control:
 			106: # pickaxe
 				_line(Vector2(0.26, 0.92), Vector2(0.7, 0.26), Color(0.55, 0.36, 0.18), 3.0)
 				_poly([Vector2(0.14, 0.3), Vector2(0.45, 0.1), Vector2(0.86, 0.14), Vector2(0.94, 0.3), Vector2(0.6, 0.22), Vector2(0.4, 0.28), Vector2(0.18, 0.42)], steel)
+			107: # iron ingot
+				_poly([Vector2(0.16, 0.72), Vector2(0.28, 0.34), Vector2(0.78, 0.34), Vector2(0.88, 0.72)], steel)
+				_line(Vector2(0.28, 0.34), Vector2(0.78, 0.34), Color(0.95, 0.97, 1.0), 2.0)
+			108: # leather armor
+				_poly([Vector2(0.22, 0.22), Vector2(0.40, 0.16), Vector2(0.50, 0.28), Vector2(0.60, 0.16), Vector2(0.78, 0.22), Vector2(0.74, 0.86), Vector2(0.26, 0.86)], Color(0.56, 0.35, 0.18))
+			109: # iron armor
+				_poly([Vector2(0.20, 0.22), Vector2(0.40, 0.14), Vector2(0.50, 0.28), Vector2(0.60, 0.14), Vector2(0.80, 0.22), Vector2(0.74, 0.88), Vector2(0.26, 0.88)], steel)
+			VoxelMesher.BLOCK_FURNACE:
+				_rect(0.14, 0.14, 0.72, 0.74, stone)
+				_rect(0.32, 0.46, 0.36, 0.36, Color(1.0, 0.54, 0.14))
+			VoxelMesher.BLOCK_DOOR_CLOSED, VoxelMesher.BLOCK_DOOR_OPEN:
+				_rect(0.24, 0.10, 0.52, 0.82, wood)
+				draw_circle(Vector2(0.64, 0.54) * size, size.y * 0.06, Color(0.92, 0.76, 0.28))
+			VoxelMesher.BLOCK_BED:
+				_rect(0.10, 0.48, 0.80, 0.32, wood)
+				_rect(0.12, 0.38, 0.24, 0.14, Color(0.94, 0.92, 0.86))
+				_rect(0.36, 0.38, 0.52, 0.18, Color(0.78, 0.22, 0.20))
+			VoxelMesher.BLOCK_GRAVE:
+				_rect(0.26, 0.22, 0.48, 0.64, stone)
+				_line(Vector2(0.50, 0.34), Vector2(0.50, 0.66), dark, 2.0)
+				_line(Vector2(0.38, 0.46), Vector2(0.62, 0.46), dark, 2.0)
 			VoxelMesher.BLOCK_WOOD:
 				_rect(0.12, 0.3, 0.76, 0.4, Color(0.55, 0.36, 0.2))
 				draw_circle(Vector2(0.14, 0.5) * size, size.y * 0.22, Color(0.78, 0.56, 0.32))
