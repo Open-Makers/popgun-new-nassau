@@ -105,26 +105,8 @@ const ITEM_PRIORITY_ORDER := [
 	VoxelMesher.BLOCK_CORAL,
 ]
 
-# Mirrors `SandboxConfig::default().recipes` in `crates/rules-sandbox/src/lib.rs`.
-const RECIPES := [
-	{"id": 2, "name": "Wood Planks (from Palm)", "out_id": VoxelMesher.BLOCK_PLANKS, "out_qty": 4, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 1]]},
-	{"id": 0, "name": "Fort Palisade", "out_id": VoxelMesher.BLOCK_WALL, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 2]]},
-	{"id": 1, "name": "Shipwright Bench", "out_id": VoxelMesher.BLOCK_WORKBENCH, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 4], [VoxelMesher.BLOCK_STONE, 2]]},
-	{"id": 3, "name": "Tiki Torch", "out_id": VoxelMesher.BLOCK_TORCH, "out_qty": 4, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 1], [VoxelMesher.BLOCK_ORE, 1]]},
-	{"id": 4, "name": "Palm Thatch Roof", "out_id": VoxelMesher.BLOCK_THATCH, "out_qty": 4, "bench": false, "inputs": [[VoxelMesher.BLOCK_LEAVES, 2], [VoxelMesher.BLOCK_WOOD, 1]]},
-	{"id": 5, "name": "Canvas Sail", "out_id": VoxelMesher.BLOCK_SAIL, "out_qty": 2, "bench": true, "inputs": [[VoxelMesher.BLOCK_PLANKS, 2], [VoxelMesher.BLOCK_LEAVES, 2]]},
-	{"id": 6, "name": "Deck Cannon", "out_id": VoxelMesher.BLOCK_CANNON, "out_qty": 1, "bench": true, "inputs": [[VoxelMesher.BLOCK_STONE, 2], [VoxelMesher.BLOCK_ORE, 3]]},
-	{"id": 7, "name": "Salvage Hatchet", "out_id": ITEM_TOOL, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 2], [VoxelMesher.BLOCK_STONE, 2]]},
-	{"id": 8, "name": "Boarding Cutlass", "out_id": ITEM_CUTLASS, "out_qty": 1, "bench": true, "inputs": [[VoxelMesher.BLOCK_WOOD, 1], [VoxelMesher.BLOCK_ORE, 2]]},
-	{"id": 10, "name": "Salvage Shovel", "out_id": ITEM_SHOVEL, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 2], [VoxelMesher.BLOCK_STONE, 1]]},
-	{"id": 11, "name": "Salvage Pickaxe", "out_id": ITEM_PICKAXE, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 3]]},
-	{"id": 9, "name": "Flintlock Pistol", "out_id": ITEM_FLINTLOCK, "out_qty": 1, "bench": true, "inputs": [[VoxelMesher.BLOCK_PLANKS, 2], [VoxelMesher.BLOCK_ORE, 3]]},
-	{"id": 12, "name": "Stone Furnace", "out_id": VoxelMesher.BLOCK_FURNACE, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_STONE, 6]]},
-	{"id": 13, "name": "Wooden Door", "out_id": VoxelMesher.BLOCK_DOOR_CLOSED, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_PLANKS, 4]]},
-	{"id": 14, "name": "Camp Bed (Respawn)", "out_id": VoxelMesher.BLOCK_BED, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 4], [VoxelMesher.BLOCK_LEAVES, 4]]},
-	{"id": 15, "name": "Leather Armor (-25% DMG)", "out_id": ITEM_LEATHER_ARMOR, "out_qty": 1, "bench": true, "inputs": [[VoxelMesher.BLOCK_LEAVES, 4], [ITEM_PROVISIONS, 2]]},
-	{"id": 16, "name": "Iron Armor (-50% DMG)", "out_id": ITEM_IRON_ARMOR, "out_qty": 1, "bench": true, "inputs": [[ITEM_IRON_INGOT, 4]]},
-]
+# Loaded at startup from `PopgunClient.get_sandbox_recipes()` (single source of truth in `rules-sandbox`).
+var _recipes: Array[Dictionary] = []
 
 const MENU_MUSIC_PATH := "res://audio/the_captains_lullaby.mp3"
 const GAMEPLAY_MUSIC_PATHS := [
@@ -1112,12 +1094,47 @@ func _build_client() -> void:
 	_client.map_file_ready.connect(_on_map_file_ready)
 	_client.chat_received.connect(_on_chat_received)
 	_client.event_notice_received.connect(_on_event_notice_received)
+	_validate_sandbox_chunk_metrics()
+	_load_sdk_recipes()
 
 	_map_http = HTTPRequest.new()
 	_map_http.name = "MapFileHttp"
 	_map_http.timeout = 15.0
 	_map_http.request_completed.connect(_on_map_http_completed)
 	add_child(_map_http)
+
+
+func _validate_sandbox_chunk_metrics() -> void:
+	if _client == null or not _client.has_method("get_sandbox_chunk_metrics"):
+		return
+	var m: Dictionary = _client.call("get_sandbox_chunk_metrics")
+	if m.is_empty():
+		return
+	var cs := int(m.get("chunk_size", VoxelMesher.CHUNK_SIZE))
+	var ch := int(m.get("chunk_height", VoxelMesher.CHUNK_HEIGHT))
+	var sl := int(m.get("sea_level", VoxelMesher.SEA_LEVEL))
+	if cs != VoxelMesher.CHUNK_SIZE or ch != VoxelMesher.CHUNK_HEIGHT or sl != VoxelMesher.SEA_LEVEL:
+		push_warning(
+			"VoxelMesher chunk metrics (%d/%d/%d) differ from SDK (%d/%d/%d)"
+			% [VoxelMesher.CHUNK_SIZE, VoxelMesher.CHUNK_HEIGHT, VoxelMesher.SEA_LEVEL, cs, ch, sl]
+		)
+
+
+func _load_sdk_recipes() -> void:
+	_recipes.clear()
+	if _client == null or not _client.has_method("get_sandbox_recipes"):
+		return
+	var raw: Array = _client.call("get_sandbox_recipes")
+	for item in raw:
+		var r: Dictionary = item
+		_recipes.append({
+			"id": int(r.get("id", 0)),
+			"name": String(r.get("name", "")),
+			"out_id": int(r.get("output_block", 0)),
+			"out_qty": int(r.get("output_count", 1)),
+			"bench": bool(r.get("requires_workbench", false)),
+			"inputs": r.get("inputs", []),
+		})
 
 
 func _reset_server_config_defaults() -> void:
@@ -1138,22 +1155,36 @@ func _is_valid_finite_number(val: Variant) -> bool:
 	return (t == TYPE_FLOAT or t == TYPE_INT) and is_finite(float(val))
 
 
+func _cfg_f64(cfg: Dictionary, key: String, fallback: float) -> float:
+	if _client != null and _client.has_method("get_config_f64"):
+		var v := float(_client.call("get_config_f64", key))
+		if not is_nan(v):
+			return v
+	if cfg.has(key) and _is_valid_finite_number(cfg[key]):
+		return float(cfg[key])
+	return fallback
+
+
 func _on_game_config_ready(cfg: Dictionary) -> void:
 	if cfg.is_empty():
 		return
-	if cfg.has("reach_distance") and _is_valid_finite_number(cfg["reach_distance"]):
-		var r := clampf(float(cfg["reach_distance"]), 1.5, 20.0)
-		_reach_dist = maxf(r - 0.1, 1.4)
-		_ray_max_dist = maxf(r + 1.8, 3.3)
-	if cfg.has("view_radius_chunks") and _is_valid_finite_number(cfg["view_radius_chunks"]):
-		_chunk_view_radius = clampi(int(cfg["view_radius_chunks"]), 1, 6)
+	var r := _cfg_f64(cfg, "reach_distance", NAN)
+	if not is_nan(r):
+		var clamped_r := clampf(r, 1.5, 20.0)
+		_reach_dist = maxf(clamped_r - 0.1, 1.4)
+		_ray_max_dist = maxf(clamped_r + 1.8, 3.3)
+	var vr := _cfg_f64(cfg, "view_radius_chunks", NAN)
+	if not is_nan(vr):
+		_chunk_view_radius = clampi(int(round(vr)), 1, 6)
 		_chunk_unload_radius = _chunk_view_radius + 2
-	if cfg.has("max_hp") and _is_valid_finite_number(cfg["max_hp"]):
-		_max_hp = clampf(float(cfg["max_hp"]), 1.0, 255.0)
+	var hp := _cfg_f64(cfg, "max_hp", NAN)
+	if not is_nan(hp):
+		_max_hp = clampf(hp, 1.0, 255.0)
 		if _hp_bar != null:
 			_hp_bar.max_value = _max_hp
-	if cfg.has("max_stamina") and _is_valid_finite_number(cfg["max_stamina"]):
-		_max_stamina = clampf(float(cfg["max_stamina"]), 1.0, 255.0)
+	var stam := _cfg_f64(cfg, "max_stamina", NAN)
+	if not is_nan(stam):
+		_max_stamina = clampf(stam, 1.0, 255.0)
 		if _stam_bar != null:
 			_stam_bar.max_value = _max_stamina
 
@@ -2301,7 +2332,7 @@ func _build_craft_ui() -> void:
 	_craft_ing_labels.clear()
 	_craft_buttons.clear()
 
-	for r in RECIPES:
+	for r in _recipes:
 		var rec: Dictionary = r
 		var recipe_id: int = int(rec["id"])
 		var out_id: int = int(rec["out_id"])
@@ -2429,8 +2460,8 @@ func _refresh_craft_ui() -> void:
 			if bench_near
 			else "Hand crafting only — place a Shipwright Bench to unlock [Bench] recipes"
 		)
-	for i in range(RECIPES.size()):
-		var rec: Dictionary = RECIPES[i]
+	for i in range(_recipes.size()):
+		var rec: Dictionary = _recipes[i]
 		var needs_bench: bool = bool(rec.get("bench", false))
 		var can_craft := (not needs_bench) or bench_near
 		if i < _craft_ing_labels.size():
