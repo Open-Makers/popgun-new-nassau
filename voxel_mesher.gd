@@ -1,9 +1,9 @@
 class_name PopgunVoxelMesher
 extends RefCounted
 
-## Pure GDScript voxel chunk mesher and 3D DDA raycaster for `rules-survival`.
+## Pure GDScript voxel chunk mesher and 3D DDA raycaster for `rules-sandbox`.
 ##
-## Chunk layout matches `rules_survival::chunks::local_index`:
+## Chunk layout matches `rules_sandbox::chunks::local_index`:
 ##   `index = (ly * 16 + lz) * 16 + lx`, `CHUNK_SIZE = 16`, `CHUNK_HEIGHT = 128`.
 
 const CHUNK_SIZE := 16

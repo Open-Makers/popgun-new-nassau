@@ -1,8 +1,8 @@
 extends Node3D
 
-## PopGun — New Nassau: Golden Age of Piracy Caribbean voxel sandbox client for `rules-survival`.
+## PopGun — New Nassau: Golden Age of Piracy Caribbean voxel sandbox client for `rules-sandbox`.
 ##
-## Connects to a PopGun Survival server (20 Hz authoritative voxel simulation), streams
+## Connects to a PopGun Sandbox server (20 Hz authoritative voxel simulation), streams
 ## 16x128x16 RLE chunks of the bounded Caribbean island (coral reef, turquoise lagoon,
 ## deep underground caves, shipwreck salvage chests, coconut palms, jungle, central peak & stream), renders
 ## azure sky + drifting cumulus clouds + outer horizon ocean, hurricane weather,
@@ -91,7 +91,7 @@ const ITEM_PRIORITY_ORDER := [
 	VoxelMesher.BLOCK_CORAL,
 ]
 
-# Mirrors `SurvivalConfig::default().recipes` in `crates/rules-survival/src/lib.rs`.
+# Mirrors `SandboxConfig::default().recipes` in `crates/rules-sandbox/src/lib.rs`.
 const RECIPES := [
 	{"id": 2, "name": "Wood Planks (from Palm)", "out_id": VoxelMesher.BLOCK_PLANKS, "out_qty": 4, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 1]]},
 	{"id": 0, "name": "Fort Palisade", "out_id": VoxelMesher.BLOCK_WALL, "out_qty": 1, "bench": false, "inputs": [[VoxelMesher.BLOCK_WOOD, 2]]},
@@ -1002,7 +1002,7 @@ func _build_storm_debris() -> void:
 func _build_client() -> void:
 	_client = PopgunClient.new()
 	_client.name = "PopgunClient"
-	_client.rules_name = "survival"
+	_client.rules_name = "sandbox"
 	_client.server_addr = default_server
 	_client.auto_connect = false
 	_client.render_default_cubes = false
@@ -1472,7 +1472,7 @@ func _build_menu_ui() -> void:
 	btn_row.add_child(_resume_btn)
 
 	_status_label = Label.new()
-	_status_label.text = "Enter your PopGun Survival server address and click Set Sail."
+	_status_label.text = "Enter your PopGun Sandbox server address and click Set Sail."
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_label.add_theme_font_size_override("font_size", 13)
 	vbox.add_child(_status_label)
@@ -1971,8 +1971,8 @@ func _apply_launch_args() -> void:
 		elif arg == "--server" and i + 1 < args.size():
 			i += 1
 			auto_server = args[i].strip_edges()
-		elif arg.begins_with("popgun-survival://"):
-			auto_server = arg.substr(18).strip_edges().trim_suffix("/")
+		elif arg.begins_with("popgun-sandbox://"):
+			auto_server = arg.trim_prefix("popgun-sandbox://").strip_edges().trim_suffix("/")
 		elif arg.begins_with("--name="):
 			_name_edit.text = arg.substr(7).strip_edges()
 		i += 1
@@ -2486,7 +2486,7 @@ func _push_movement_input() -> void:
 		var right_vec := Vector3(cos(_yaw), 0.0, -sin(_yaw))
 		move_dir = (fwd_vec * forward + right_vec * strafe).normalized()
 
-	# `PopgunClient::set_move_override` negates Z internally and `to_survival_input`
+	# `PopgunClient::set_move_override` negates Z internally and `to_sandbox_input`
 	# negates it back, so world-space `(move_dir.x, move_dir.z)` passes through directly.
 	_client.set_move_override(move_dir.x, move_dir.z)
 	_client.set_fire_input(Input.is_physical_key_pressed(KEY_SPACE))

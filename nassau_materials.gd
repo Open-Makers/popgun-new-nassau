@@ -5,7 +5,7 @@ extends RefCounted
 ##
 ## Dynamically reuses procedural PBR materials from `games/fps/blacktide_assets.gd`
 ## when present, falling back to self-contained `StandardMaterial3D` instances so
-## `survival` can still run standalone without `fps/`.
+## `sandbox` can still run standalone without `fps/`.
 
 const BLACKTIDE_ASSETS_PATH := "res://blacktide_assets.gd"
 
