@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s --payload-dir <linux-export-dir> --icon <icon.png> --version <vX.Y.Z> --out-dir <out> [--slug <slug>] [--app-name <name>] [--url-scheme <scheme>] [--homepage <url>] [--description <text>]\n' "${0##*/}" >&2
+  printf 'Usage: %s --payload-dir <linux-export-dir> --icon <icon.png> --version <vX.Y.Z> --out-dir <out> [--slug <slug>] [--app-name <name>] [--url-scheme <scheme>] [--extra-url-scheme <scheme>] [--homepage <url>] [--description <text>]\n' "${0##*/}" >&2
 }
 
 payload_dir=""
@@ -12,6 +12,7 @@ out_dir=""
 slug="popgun-arena"
 app_name="PopGun Arena"
 url_scheme="popgun"
+extra_url_scheme=""
 homepage="https://github.com/Open-Makers/popgun-godot-sdk"
 description=""
 runtime_file=""
@@ -44,6 +45,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --url-scheme)
       url_scheme="${2:-}"
+      shift 2
+      ;;
+    --extra-url-scheme)
+      extra_url_scheme="${2:-}"
       shift 2
       ;;
     --homepage)
@@ -107,6 +112,11 @@ work_dir="$(mktemp -d)"
 cleanup() { rm -rf "$work_dir"; }
 trap cleanup EXIT
 
+mime_types="x-scheme-handler/${url_scheme};"
+if [[ -n "$extra_url_scheme" ]]; then
+  mime_types="${mime_types}x-scheme-handler/${extra_url_scheme};"
+fi
+
 desktop_file="$work_dir/${slug}.desktop"
 cat > "$desktop_file" <<EOF
 [Desktop Entry]
@@ -117,7 +127,7 @@ Exec=/opt/${slug}/${slug} -- %u
 Icon=${slug}
 Terminal=false
 Categories=Game;
-MimeType=x-scheme-handler/${url_scheme};
+MimeType=${mime_types}
 EOF
 
 postinstall="$work_dir/postinstall.sh"

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s --app-zip <exported-macos.zip> --version <version> --out-dmg <output.dmg> --out-zip <signed-app.zip> [--app-name <name>] [--bundle-id <id>] [--url-scheme <scheme>] [--no-launcher-wrap] [--unreal-windowed]\n' "${0##*/}" >&2
+  printf 'Usage: %s --app-zip <exported-macos.zip> --version <version> --out-dmg <output.dmg> --out-zip <signed-app.zip> [--app-name <name>] [--bundle-id <id>] [--url-scheme <scheme>] [--extra-url-scheme <scheme>] [--no-launcher-wrap] [--unreal-windowed]\n' "${0##*/}" >&2
 }
 
 app_zip=""
@@ -12,6 +12,7 @@ out_zip=""
 app_name="PopGun Arena"
 bundle_id="gg.maxc.popgun.arena"
 url_scheme="popgun"
+extra_url_scheme=""
 no_launcher_wrap=0
 unreal_windowed=0
 
@@ -43,6 +44,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --url-scheme)
       url_scheme="${2:-}"
+      shift 2
+      ;;
+    --extra-url-scheme)
+      extra_url_scheme="${2:-}"
       shift 2
       ;;
     --no-launcher-wrap)
@@ -123,6 +128,9 @@ if [[ -f "$info_plist" ]]; then
   /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLName string $bundle_id" "$info_plist"
   /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "$info_plist"
   /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string $url_scheme" "$info_plist"
+  if [[ -n "$extra_url_scheme" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string $extra_url_scheme" "$info_plist"
+  fi
   plutil -lint "$info_plist" >/dev/null
 fi
 

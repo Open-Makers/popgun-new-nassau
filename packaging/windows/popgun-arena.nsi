@@ -75,6 +75,12 @@ Section "${PRODUCT_NAME}" SecPopgunArena
   WriteRegStr HKCU "Software\Classes\${URL_SCHEME}" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\${URL_SCHEME}\DefaultIcon" "" "$INSTDIR\${PRODUCT_EXE},0"
   WriteRegStr HKCU "Software\Classes\${URL_SCHEME}\shell\open\command" "" '"$INSTDIR\${PRODUCT_EXE}" -- "%1"'
+  !ifdef EXTRA_URL_SCHEME
+    WriteRegStr HKCU "Software\Classes\${EXTRA_URL_SCHEME}" "" "URL:${PRODUCT_NAME} Server Protocol"
+    WriteRegStr HKCU "Software\Classes\${EXTRA_URL_SCHEME}" "URL Protocol" ""
+    WriteRegStr HKCU "Software\Classes\${EXTRA_URL_SCHEME}\DefaultIcon" "" "$INSTDIR\${PRODUCT_EXE},0"
+    WriteRegStr HKCU "Software\Classes\${EXTRA_URL_SCHEME}\shell\open\command" "" '"$INSTDIR\${PRODUCT_EXE}" -- "%1"'
+  !endif
 
   ; Add/Remove Programs entry
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT_NAME}"
@@ -95,5 +101,8 @@ Section "Uninstall"
   RMDir /r "$INSTDIR"
 
   DeleteRegKey HKCU "Software\Classes\${URL_SCHEME}"
+  !ifdef EXTRA_URL_SCHEME
+    DeleteRegKey HKCU "Software\Classes\${EXTRA_URL_SCHEME}"
+  !endif
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
 SectionEnd

@@ -24,6 +24,7 @@ env:
   UNINSTALL_KEY: "NewNassau"
   BUNDLE_ID: "gg.maxc.popgun.nassau"
   URL_SCHEME: "popgun-sandbox"
+  LEGACY_URL_SCHEME: "popgun-survival"
   GAME_REPO: "Open-Makers/popgun-new-nassau"
   GODOT_VERSION: "4.8-stable"
   GODOT_TEMPLATE_DIR: "4.8.stable"
@@ -208,6 +209,7 @@ jobs:
             --exe-name "$WIN_EXE" \
             --uninstall-key "$UNINSTALL_KEY" \
             --url-scheme "$URL_SCHEME" \
+            --extra-url-scheme "$LEGACY_URL_SCHEME" \
             --out "game-out/${SLUG}-${TAG}-windows-setup.exe"
 
           (cd "game-export/${SLUG}/windows" && zip -q -r "$OLDPWD/game-out/${SLUG}-${TAG}-windows.zip" .)
@@ -219,6 +221,7 @@ jobs:
             --slug "$SLUG" \
             --app-name "$APP_NAME" \
             --url-scheme "$URL_SCHEME" \
+            --extra-url-scheme "$LEGACY_URL_SCHEME" \
             --homepage "https://github.com/${GAME_REPO}" \
             --runtime-file /usr/local/share/appimage-runtime-x86_64 \
             --out-dir game-out
@@ -266,6 +269,7 @@ jobs:
             --app-name "$APP_NAME" \
             --bundle-id "$BUNDLE_ID" \
             --url-scheme "$URL_SCHEME" \
+            --extra-url-scheme "$LEGACY_URL_SCHEME" \
             --out-dmg "game-out-macos/${SLUG}-${TAG}-macos.dmg" \
             --out-zip "game-out-macos/${SLUG}-${TAG}-macos.zip"
 

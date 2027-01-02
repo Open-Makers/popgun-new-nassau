@@ -49,6 +49,9 @@ const DEBRIS_PIECE_COUNT := 18
 const MAX_HOTBAR_SLOTS := 9
 const MUSIC_CALM_ATTENUATION := 0.40
 const PROFILE_PATH := "user://popgun_survival_profile.cfg"
+const MAP_CACHE_DIR := "user://map_cache"
+const MAX_MAP_TOML_BYTES := 262144
+const MAX_ANCHORED_SHIPS := 8
 
 const WEATHER_NAMES := ["Clear Caribbean Skies", "Night Squall", "NOCTURNAL HURRICANE", "Clearing Night"]
 const SETTLEMENT_NAMES := [
@@ -165,6 +168,17 @@ var _pitch := -0.04
 var _my_pos := Vector3(0.5, float(VoxelMesher.SEA_LEVEL) + 2.0, 0.5)
 var _my_hp := 100.0
 var _my_stamina := 100.0
+var _max_hp := 100.0
+var _max_stamina := 100.0
+var _reach_dist := CLIENT_REACH_DIST
+var _ray_max_dist := RAY_MAX_DIST
+var _chunk_view_radius := CHUNK_VIEW_RADIUS
+var _chunk_unload_radius := CHUNK_UNLOAD_RADIUS
+var _map_name := "new-nassau"
+var _ship_specs: Array[Dictionary] = []
+var _map_http: HTTPRequest
+var _map_pending_sha := ""
+var _map_pending_size := 0
 var _has_local_pos := false
 var _selected_slot := -1 # -1 = bare hands
 var _pinned_item_id := 0
@@ -862,9 +876,28 @@ func _build_cloud_deck() -> void:
 		_cloud_clusters.append(cluster)
 
 
+func _default_ship_specs() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for spot in ANCHORED_SHIP_SPOTS:
+		out.append({"pos": spot["pos"], "yaw": float(spot["yaw"])})
+	return out
+
+
 func _build_anchored_ships() -> void:
-	for i in range(ANCHORED_SHIP_SPOTS.size()):
-		var spot: Dictionary = ANCHORED_SHIP_SPOTS[i]
+	if _ship_specs.is_empty():
+		_ship_specs = _default_ship_specs()
+	_rebuild_anchored_ships()
+
+
+func _rebuild_anchored_ships() -> void:
+	if _ships_root == null:
+		return
+	for node in _ship_nodes:
+		if is_instance_valid(node):
+			node.queue_free()
+	_ship_nodes.clear()
+	for i in range(_ship_specs.size()):
+		var spot: Dictionary = _ship_specs[i]
 		var ship := NassauActors.build_anchored_ship(i, _materials.get_block_materials())
 		var base_pos: Vector3 = spot["pos"]
 		ship.position = base_pos
@@ -1008,6 +1041,186 @@ func _build_client() -> void:
 	_client.render_default_cubes = false
 	_client.input_enabled = true
 	add_child(_client)
+	_client.game_config_ready.connect(_on_game_config_ready)
+	_client.map_changed.connect(_on_map_changed)
+	_client.map_file_ready.connect(_on_map_file_ready)
+
+	_map_http = HTTPRequest.new()
+	_map_http.name = "MapFileHttp"
+	_map_http.timeout = 15.0
+	_map_http.request_completed.connect(_on_map_http_completed)
+	add_child(_map_http)
+
+
+func _reset_server_config_defaults() -> void:
+	_reach_dist = CLIENT_REACH_DIST
+	_ray_max_dist = RAY_MAX_DIST
+	_chunk_view_radius = CHUNK_VIEW_RADIUS
+	_chunk_unload_radius = CHUNK_UNLOAD_RADIUS
+	_max_hp = 100.0
+	_max_stamina = 100.0
+	if _hp_bar != null:
+		_hp_bar.max_value = _max_hp
+	if _stam_bar != null:
+		_stam_bar.max_value = _max_stamina
+
+
+func _is_valid_finite_number(val: Variant) -> bool:
+	var t := typeof(val)
+	return (t == TYPE_FLOAT or t == TYPE_INT) and is_finite(float(val))
+
+
+func _on_game_config_ready(cfg: Dictionary) -> void:
+	if cfg.is_empty():
+		return
+	if cfg.has("reach_distance") and _is_valid_finite_number(cfg["reach_distance"]):
+		var r := clampf(float(cfg["reach_distance"]), 1.5, 20.0)
+		_reach_dist = maxf(r - 0.1, 1.4)
+		_ray_max_dist = maxf(r + 1.8, 3.3)
+	if cfg.has("view_radius_chunks") and _is_valid_finite_number(cfg["view_radius_chunks"]):
+		_chunk_view_radius = clampi(int(cfg["view_radius_chunks"]), 1, 6)
+		_chunk_unload_radius = _chunk_view_radius + 2
+	if cfg.has("max_hp") and _is_valid_finite_number(cfg["max_hp"]):
+		_max_hp = clampf(float(cfg["max_hp"]), 1.0, 255.0)
+		if _hp_bar != null:
+			_hp_bar.max_value = _max_hp
+	if cfg.has("max_stamina") and _is_valid_finite_number(cfg["max_stamina"]):
+		_max_stamina = clampf(float(cfg["max_stamina"]), 1.0, 255.0)
+		if _stam_bar != null:
+			_stam_bar.max_value = _max_stamina
+
+
+func _clear_loaded_chunks() -> void:
+	for coord in _chunk_nodes.keys():
+		_free_chunk_node(coord)
+	_dirty_queue.clear()
+	_dirty_set.clear()
+
+
+func _on_map_changed(map_name: String, _map_hash: String, map_epoch: int) -> void:
+	if _map_http != null:
+		_map_http.cancel_request()
+	_map_pending_sha = ""
+	_map_pending_size = 0
+	_has_local_pos = false
+	_clear_loaded_chunks()
+	if map_epoch == 0:
+		_reset_server_config_defaults()
+	if not map_name.is_empty():
+		_map_name = map_name
+	_ship_specs = _default_ship_specs()
+	_rebuild_anchored_ships()
+
+
+func _is_sha256_hex(s: String) -> bool:
+	if s.length() != 64:
+		return false
+	for i in range(64):
+		var c := s.unicode_at(i)
+		var is_digit := c >= 48 and c <= 57
+		var is_hex := c >= 97 and c <= 102
+		if not is_digit and not is_hex:
+			return false
+	return true
+
+
+func _on_map_file_ready(url: String, sha256_hex: String, size: int) -> void:
+	var sha := sha256_hex.to_lower()
+	if not _is_sha256_hex(sha) or size <= 0 or size > MAX_MAP_TOML_BYTES:
+		push_warning("New Nassau: ignoring invalid map_file_ready metadata (size=%d)" % size)
+		return
+	call_deferred("_fetch_or_load_map_file", url, sha, size)
+
+
+func _fetch_or_load_map_file(url: String, sha256_hex: String, size: int) -> void:
+	if _client == null or _client.get_map_file_sha256() != sha256_hex:
+		return
+	var cache_path := "%s/%s.toml" % [MAP_CACHE_DIR, sha256_hex]
+	if FileAccess.file_exists(cache_path):
+		var cached := FileAccess.get_file_as_bytes(cache_path)
+		if cached.size() == size and _client.verify_map_file(cached) == 0:
+			_apply_map_toml_bytes(cached)
+			return
+	if _map_http == null:
+		return
+	_map_http.cancel_request()
+	_map_pending_sha = sha256_hex
+	_map_pending_size = size
+	_map_http.body_size_limit = size
+	var err := _map_http.request(url)
+	if err != OK:
+		push_warning("New Nassau: failed to request map file %s (err=%d)" % [url, err])
+		_map_pending_sha = ""
+		_map_pending_size = 0
+
+
+func _on_map_http_completed(
+	result: int,
+	response_code: int,
+	_headers: PackedStringArray,
+	body: PackedByteArray,
+) -> void:
+	var expected_sha := _map_pending_sha
+	_map_pending_sha = ""
+	_map_pending_size = 0
+	if expected_sha.is_empty() or _client == null:
+		return
+	if _client.get_map_file_sha256() != expected_sha:
+		return
+	if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		push_warning("New Nassau: map download failed (result=%d, http=%d)" % [result, response_code])
+		return
+	var verify_rc := _client.verify_map_file(body)
+	if verify_rc != 0:
+		push_warning("New Nassau: downloaded map failed SHA-256 verification (code=%d)" % verify_rc)
+		return
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(MAP_CACHE_DIR))
+	var cache_path := "%s/%s.toml" % [MAP_CACHE_DIR, expected_sha]
+	var f := FileAccess.open(cache_path, FileAccess.WRITE)
+	if f != null:
+		f.store_buffer(body)
+		f.close()
+	_apply_map_toml_bytes(body)
+
+
+func _apply_map_toml_bytes(bytes: PackedByteArray) -> void:
+	if _client == null or bytes.is_empty():
+		return
+	var parsed: Dictionary = PopgunClient.parse_toml(bytes.get_string_from_utf8())
+	if parsed.is_empty():
+		push_warning("New Nassau: failed to parse downloaded map TOML")
+		return
+	if parsed.has("name") and typeof(parsed["name"]) == TYPE_STRING:
+		var mname := String(parsed["name"]).strip_edges()
+		if not mname.is_empty():
+			_map_name = mname
+	if parsed.has("anchored_ships") and typeof(parsed["anchored_ships"]) == TYPE_ARRAY:
+		var raw_ships: Array = parsed["anchored_ships"]
+		var next_specs: Array[Dictionary] = []
+		var sea_y := float(VoxelMesher.SEA_LEVEL) - 0.05
+		for entry in raw_ships:
+			if next_specs.size() >= MAX_ANCHORED_SHIPS:
+				break
+			if typeof(entry) != TYPE_DICTIONARY:
+				continue
+			var d: Dictionary = entry
+			if not (_is_valid_finite_number(d.get("x")) and _is_valid_finite_number(d.get("z")) and _is_valid_finite_number(d.get("yaw"))):
+				continue
+			next_specs.append({
+				"pos": Vector3(float(d["x"]), sea_y, float(d["z"])),
+				"yaw": float(d["yaw"]),
+			})
+		_ship_specs = next_specs
+		_rebuild_anchored_ships()
+	if not _has_local_pos and parsed.has("player_spawn") and typeof(parsed["player_spawn"]) == TYPE_DICTIONARY:
+		var ps: Dictionary = parsed["player_spawn"]
+		if ps.has("fallback_pos") and typeof(ps["fallback_pos"]) == TYPE_ARRAY:
+			var fp: Array = ps["fallback_pos"]
+			if fp.size() == 3 and _is_valid_finite_number(fp[0]) and _is_valid_finite_number(fp[1]) and _is_valid_finite_number(fp[2]):
+				var fy := maxf(float(fp[1]), float(VoxelMesher.SEA_LEVEL) + 2.0)
+				_my_pos = Vector3(float(fp[0]), fy, float(fp[2]))
+				if _camera_rig != null:
+					_camera_rig.position = _my_pos + Vector3(0.0, EYE_HEIGHT, 0.0)
 
 
 func _build_ui() -> void:
@@ -1973,6 +2186,8 @@ func _apply_launch_args() -> void:
 			auto_server = args[i].strip_edges()
 		elif arg.begins_with("popgun-sandbox://"):
 			auto_server = arg.trim_prefix("popgun-sandbox://").strip_edges().trim_suffix("/")
+		elif arg.begins_with("popgun-survival://"):
+			auto_server = arg.trim_prefix("popgun-survival://").strip_edges().trim_suffix("/")
 		elif arg.begins_with("--name="):
 			_name_edit.text = arg.substr(7).strip_edges()
 		i += 1
@@ -2392,9 +2607,9 @@ func _animate_sky_and_ships(delta: float) -> void:
 	var wave_scale := 1.0 + _storm_visual * 1.8
 	for i in range(_ship_nodes.size()):
 		var ship: Node3D = _ship_nodes[i]
-		ship.visible = i < ships_anchored
+		ship.visible = i < ships_anchored and i < _ship_specs.size()
 		if ship.visible:
-			var spot: Dictionary = ANCHORED_SHIP_SPOTS[i]
+			var spot: Dictionary = _ship_specs[i]
 			var bp: Vector3 = spot["pos"]
 			var ph := _sea_anim_time * 1.15 + float(i) * 1.7
 			ship.position.y = bp.y + sin(ph) * 0.12 * wave_scale
@@ -2770,8 +2985,8 @@ func _update_chunks() -> void:
 					_enqueue_dirty(n)
 
 	var pchunk := _player_chunk()
-	for dz in range(-CHUNK_VIEW_RADIUS, CHUNK_VIEW_RADIUS + 1):
-		for dx in range(-CHUNK_VIEW_RADIUS, CHUNK_VIEW_RADIUS + 1):
+	for dz in range(-_chunk_view_radius, _chunk_view_radius + 1):
+		for dx in range(-_chunk_view_radius, _chunk_view_radius + 1):
 			var c := Vector2i(pchunk.x + dx, pchunk.y + dz)
 			if not _chunk_nodes.has(c) and not _dirty_set.has(c):
 				if _client.get_chunk_blocks(c.x, c.y).size() == VoxelMesher.CHUNK_VOLUME:
@@ -2779,7 +2994,7 @@ func _update_chunks() -> void:
 
 	for c in _chunk_nodes.keys():
 		var dist := maxi(absi(c.x - pchunk.x), absi(c.y - pchunk.y))
-		if dist > CHUNK_UNLOAD_RADIUS:
+		if dist > _chunk_unload_radius:
 			_free_chunk_node(c)
 
 	var built := 0
@@ -2787,7 +3002,7 @@ func _update_chunks() -> void:
 		var coord: Vector2i = _dirty_queue.pop_front()
 		_dirty_set.erase(coord)
 		var dist := maxi(absi(coord.x - pchunk.x), absi(coord.y - pchunk.y))
-		if dist > CHUNK_UNLOAD_RADIUS:
+		if dist > _chunk_unload_radius:
 			continue
 		_rebuild_chunk_mesh(coord)
 		built += 1
@@ -2972,7 +3187,7 @@ func _update_ocean_skirt() -> void:
 	var pchunk := _player_chunk()
 	if _chunk_nodes.has(pchunk):
 		var filled_r := 0
-		for r in range(1, CHUNK_VIEW_RADIUS + 1):
+		for r in range(1, _chunk_view_radius + 1):
 			var all_present := true
 			for dz in range(-r, r + 1):
 				for dx in range(-r, r + 1):
@@ -3103,7 +3318,7 @@ func _update_target_ray() -> void:
 	var hit := VoxelMesher.raycast_voxel(
 		origin,
 		dir,
-		RAY_MAX_DIST,
+		_ray_max_dist,
 		func(x: int, y: int, z: int) -> int: return _client.get_block(x, y, z),
 	)
 	var block_t := INF
@@ -3134,7 +3349,7 @@ func _update_target_ray() -> void:
 	if bool(hit.get("hit", false)):
 		var pos: Vector3i = hit["pos"]
 		var center := Vector3(float(pos.x) + 0.5, float(pos.y) + 0.5, float(pos.z) + 0.5)
-		if _my_pos.distance_to(center) <= CLIENT_REACH_DIST:
+		if _my_pos.distance_to(center) <= _reach_dist:
 			_current_hit = hit
 			return
 
@@ -3159,7 +3374,7 @@ func _update_target_ray() -> void:
 					if blk != VoxelMesher.BLOCK_WOOD and blk != VoxelMesher.BLOCK_COCONUT and blk != VoxelMesher.BLOCK_CHEST and blk != VoxelMesher.BLOCK_WORKBENCH:
 						continue
 					var vc := Vector3(float(bx + dx) + 0.5, float(wy) + 0.5, float(bz + dz) + 0.5)
-					if _my_pos.distance_to(vc) > CLIENT_REACH_DIST:
+					if _my_pos.distance_to(vc) > _reach_dist:
 						continue
 					var to_v := vc - origin
 					var along_v := to_v.dot(dir)
@@ -3187,7 +3402,7 @@ func _find_nearby_interactable() -> Dictionary:
 	var cx := int(floor(eye.x))
 	var cy := int(floor(eye.y))
 	var cz := int(floor(eye.z))
-	var reach := int(ceil(CLIENT_REACH_DIST))
+	var reach := int(ceil(_reach_dist))
 	var best_score := -1.0
 	var best := {}
 	for dy in range(-2, 3):
@@ -3200,7 +3415,7 @@ func _find_nearby_interactable() -> Dictionary:
 				var center := Vector3(cell) + Vector3(0.5, 0.5, 0.5)
 				var to_cell := center - eye
 				var dist := to_cell.length()
-				if dist < 0.01 or dist > CLIENT_REACH_DIST:
+				if dist < 0.01 or dist > _reach_dist:
 					continue
 				var dir := to_cell / dist
 				var dot := fwd.dot(dir)
@@ -3305,7 +3520,7 @@ func _try_attack(preferred_weapon: int) -> bool:
 func _try_consume_food() -> bool:
 	if _action_cd > 0.0:
 		return false
-	if _my_hp >= 99.9 and _my_stamina >= 99.9:
+	if _my_hp >= _max_hp - 0.1 and _my_stamina >= _max_stamina - 0.1:
 		_flash_hint("Health & Stamina already full")
 		return false
 	var active_id := _active_item_id()
@@ -3401,7 +3616,7 @@ func _begin_break() -> bool:
 	var pos: Vector3i = _current_hit["pos"]
 	var blk: int = int(_current_hit.get("block", 0))
 	var center := Vector3(float(pos.x) + 0.5, float(pos.y) + 0.5, float(pos.z) + 0.5)
-	if blk == VoxelMesher.BLOCK_CHEST or _my_pos.distance_to(center) > CLIENT_REACH_DIST:
+	if blk == VoxelMesher.BLOCK_CHEST or _my_pos.distance_to(center) > _reach_dist:
 		return false
 	if blk == VoxelMesher.BLOCK_BEDROCK or pos.y <= 0:
 		_flash_hint("Abyssal Bedrock cannot be broken.")
@@ -3442,7 +3657,7 @@ func _update_break_hold(delta: float) -> void:
 		and int(_current_hit.get("block", 0)) == _break_block
 		and _client.get_block(pos.x, pos.y, pos.z) == _break_block
 		and _break_tool_id() == _break_tool
-		and _my_pos.distance_to(center) <= CLIENT_REACH_DIST
+		and _my_pos.distance_to(center) <= _reach_dist
 	)
 	if not still_valid:
 		# Retarget (or block gone): drop progress, then keep holding on whatever is now aimed at.
@@ -3479,7 +3694,7 @@ func _try_place_block(block_id: int) -> void:
 	if target.y < 0 or target.y >= VoxelMesher.CHUNK_HEIGHT:
 		return
 	var center := Vector3(float(target.x) + 0.5, float(target.y) + 0.5, float(target.z) + 0.5)
-	if _my_pos.distance_to(center) > CLIENT_REACH_DIST:
+	if _my_pos.distance_to(center) > _reach_dist:
 		return
 	var existing := _client.get_block(target.x, target.y, target.z)
 	if existing != VoxelMesher.BLOCK_AIR and existing != VoxelMesher.BLOCK_WATER:
@@ -3539,29 +3754,30 @@ func _update_hud() -> void:
 	)
 
 	if _hp_bar != null:
-		var hp_clamped := clampf(_my_hp, 0.0, 100.0)
+		var hp_clamped := clampf(_my_hp, 0.0, _max_hp)
 		_hp_bar.value = hp_clamped
-		_hp_bar_label.text = "HP %.0f / 100" % hp_clamped
+		_hp_bar_label.text = "HP %.0f / %.0f" % [hp_clamped, _max_hp]
 		if _hp_fill_style != null:
 			var base_col := Color(0.20, 0.72, 0.34, 0.95)
-			if hp_clamped <= 30.0:
+			if hp_clamped <= _max_hp * 0.30:
 				base_col = Color(0.86, 0.22, 0.20, 0.96)
-			elif hp_clamped <= 60.0:
+			elif hp_clamped <= _max_hp * 0.60:
 				base_col = Color(0.88, 0.64, 0.16, 0.95)
 			if _heal_flash > 0.01:
 				base_col = base_col.lerp(Color(0.55, 1.0, 0.62, 0.98), clampf(_heal_flash, 0.0, 1.0))
 			_hp_fill_style.bg_color = base_col
 	if _stam_bar != null:
-		var stam_clamped := clampf(_my_stamina, 0.0, 100.0)
+		var stam_clamped := clampf(_my_stamina, 0.0, _max_stamina)
 		_stam_bar.value = stam_clamped
 		_stam_bar_label.text = "STAM %.0f" % stam_clamped
 
 	_nassau_banner.text = (
-		"%s (Tier %d/4) · Pirate Ships Anchored: %d/3 · Harbor %d/12 · Shipyard %d/8 · Town %d/14"
+		"%s (Tier %d/4) · Pirate Ships Anchored: %d/%d · Harbor %d/12 · Shipyard %d/8 · Town %d/14"
 		% [
 			String(SETTLEMENT_NAMES[tier_idx]),
 			tier_idx,
-			ships_cnt,
+			mini(ships_cnt, _ship_specs.size()),
+			_ship_specs.size(),
 			harbor_pts,
 			shipyard_pts,
 			town_pts,

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s --payload-dir <windows-export-dir> --version <version> --out <output.exe> [--product-name <name>] [--exe-name <exe>] [--uninstall-key <key>] [--url-scheme <scheme>] [--welcome-note <text>]\n' "${0##*/}" >&2
+  printf 'Usage: %s --payload-dir <windows-export-dir> --version <version> --out <output.exe> [--product-name <name>] [--exe-name <exe>] [--uninstall-key <key>] [--url-scheme <scheme>] [--extra-url-scheme <scheme>] [--welcome-note <text>]\n' "${0##*/}" >&2
 }
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,6 +13,7 @@ product_name="PopGun Arena"
 exe_name="PopGunArena.exe"
 uninstall_key="PopGunArena"
 url_scheme="popgun"
+extra_url_scheme=""
 welcome_note="(no Godot or SDK installation required)"
 
 while [[ $# -gt 0 ]]; do
@@ -43,6 +44,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --url-scheme)
       url_scheme="${2:-}"
+      shift 2
+      ;;
+    --extra-url-scheme)
+      extra_url_scheme="${2:-}"
       shift 2
       ;;
     --welcome-note)
@@ -79,16 +84,21 @@ mkdir -p "$(dirname "$outfile")"
 payload_dir="$(cd "$payload_dir" && pwd)"
 outfile="$(cd "$(dirname "$outfile")" && pwd)/$(basename "$outfile")"
 
-makensis -V3 \
-  -DVERSION="$version" \
-  -DPAYLOAD_DIR="$payload_dir" \
-  -DOUTFILE="$outfile" \
-  -DPRODUCT_NAME="$product_name" \
-  -DPRODUCT_EXE="$exe_name" \
-  -DUNINSTALL_ID="$uninstall_key" \
-  -DURL_SCHEME="$url_scheme" \
-  -DWELCOME_NOTE="$welcome_note" \
-  "$script_dir/popgun-arena.nsi"
+makensis_args=(
+  -V3
+  -DVERSION="$version"
+  -DPAYLOAD_DIR="$payload_dir"
+  -DOUTFILE="$outfile"
+  -DPRODUCT_NAME="$product_name"
+  -DPRODUCT_EXE="$exe_name"
+  -DUNINSTALL_ID="$uninstall_key"
+  -DURL_SCHEME="$url_scheme"
+  -DWELCOME_NOTE="$welcome_note"
+)
+if [[ -n "$extra_url_scheme" ]]; then
+  makensis_args+=(-DEXTRA_URL_SCHEME="$extra_url_scheme")
+fi
+makensis "${makensis_args[@]}" "$script_dir/popgun-arena.nsi"
 
 [[ -s "$outfile" ]] || { printf 'error: installer was not created: %s\n' "$outfile" >&2; exit 1; }
 printf 'Built Windows %s NSIS installer: %s\n' "$product_name" "$outfile"
